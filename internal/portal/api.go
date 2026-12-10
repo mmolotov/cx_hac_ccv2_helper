@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -19,7 +20,65 @@ const (
 	V1Environments = "https://portal.commerce.ondemand.com/v1/subscriptions/%s/environments"
 	V1Environment  = "https://portal.commerce.ondemand.com/v1/subscriptions/%s/environments/%s"
 	V1Services     = "https://portal.commerce.ondemand.com/v1/subscriptions/%s/environments/%s/services"
+
+	// Cloud Portal management API (v2), same schema as portalapi.commerce.ondemand.com but on the session.
+	V2Deployments = "https://portal.commerce.ondemand.com/v2/subscriptions/%s/deployments?environmentCode=%s&$top=%d&$orderby=scheduledTimestamp%%20desc"
+	V2Build       = "https://portal.commerce.ondemand.com/v2/subscriptions/%s/builds/%s"
 )
+
+// DeploymentInfo is a deployment of a build to an environment (v2 DeploymentDetailDTO).
+type DeploymentInfo struct {
+	Code               string `json:"code"`
+	BuildCode          string `json:"buildCode"`
+	EnvironmentCode    string `json:"environmentCode"`
+	Status             string `json:"status"` // SCHEDULED, DEPLOYING, DEPLOYED, UNDEPLOYED, FAIL
+	CreatedBy          string `json:"createdBy"`
+	ScheduledTimestamp string `json:"scheduledTimestamp"`
+	DeployedTimestamp  string `json:"deployedTimestamp"`
+}
+
+// BuildInfo is a CCV2 build (v2 BuildDetailDTO).
+type BuildInfo struct {
+	Code                         string          `json:"code"`
+	Name                         string          `json:"name"`
+	Branch                       string          `json:"branch"` // the Git branch, tag or commit the build was started from
+	BuildVersion                 string          `json:"buildVersion"`
+	ApplicationDefinitionVersion string          `json:"applicationDefinitionVersion"`
+	Status                       string          `json:"status"`
+	Properties                   []BuildProperty `json:"properties"`
+}
+
+// BuildProperty is a key/value the portal records for a build.
+type BuildProperty struct {
+	Key   string `json:"key"`
+	Value any    `json:"value"`
+}
+
+// CommerceVersion is the SAP Commerce version with its patch, e.g. "2211-jdk21.20", from the build
+// property of the commerce-suite image; without it, buildVersion up to the first "-".
+func (b BuildInfo) CommerceVersion() string {
+	if v := b.property("product.images.platform.components.commerce-suite.version"); v != "" {
+		return v
+	}
+	v, _, _ := strings.Cut(b.BuildVersion, "-")
+	return v
+}
+
+// Revision is the Git commit the build was made from (property project.repository.revision).
+func (b BuildInfo) Revision() string {
+	return b.property("project.repository.revision")
+}
+
+func (b BuildInfo) property(key string) string {
+	for _, p := range b.Properties {
+		if p.Key == key {
+			if s, ok := p.Value.(string); ok {
+				return s
+			}
+		}
+	}
+	return ""
+}
 
 // EndpointInfo represents a named HTTP endpoint of an environment.
 type EndpointInfo struct {
@@ -102,6 +161,40 @@ func (c *PortalClient) GetServices(subscriptionCode, envCode string) ([]ServiceI
 		return nil, fmt.Errorf("decoding services response: %w", err)
 	}
 	return result, nil
+}
+
+// GetDeployments returns the latest deployments of an environment, newest first.
+func (c *PortalClient) GetDeployments(subscriptionCode, envCode string, top int) ([]DeploymentInfo, error) {
+	u := fmt.Sprintf(V2Deployments, url.PathEscape(subscriptionCode), url.QueryEscape(envCode), top)
+	resp, err := c.apiGet(u)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var page struct {
+		Value []DeploymentInfo `json:"value"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		return nil, fmt.Errorf("decoding deployments response: %w", err)
+	}
+	return page.Value, nil
+}
+
+// GetBuild returns one build by code.
+func (c *PortalClient) GetBuild(subscriptionCode, buildCode string) (*BuildInfo, error) {
+	u := fmt.Sprintf(V2Build, url.PathEscape(subscriptionCode), url.PathEscape(buildCode))
+	resp, err := c.apiGet(u)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var b BuildInfo
+	if err := json.NewDecoder(resp.Body).Decode(&b); err != nil {
+		return nil, fmt.Errorf("decoding build response: %w", err)
+	}
+	return &b, nil
 }
 
 // apiGet performs a GET request with appropriate headers.

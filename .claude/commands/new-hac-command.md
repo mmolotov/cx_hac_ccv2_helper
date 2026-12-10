@@ -12,9 +12,13 @@ Follow the checklist in order; do not skip steps.
 2. **HAC call** (if a new endpoint is needed) — add `internal/hac/<name>.go` modelled on
    `internal/hac/configstore.go`: form-encoded POST, `_csrf` in body, `X-CSRF-TOKEN`/`X-XSRF-TOKEN` headers,
    `c.Debug` logging, non-2xx → error with a trimmed body snippet.
-3. **Command** — `cmd/<name>.go`: flags with defaults from `cmd/defaults.go`
-   (`-e` defaultEnvironment, `-a`/`--aspect`, `--hac-path`), then `runOnHAC(HACRunOpts{...}, fn)` for
-   multi-target or `newHACClient(...)` for single-target. Use `resolveProjectSub(defaultSubscription)`.
+3. **Command** — `cmd/<name>.go`: one `var <name>Opts HACRunOpts`, registered with
+   `addHACFlags(cmd, &<name>Opts, allTargets)` (multi-target) or `addHACFlags(cmd, &<name>Opts, defaultAspect)`
+   (single-target) — never declare `-e`/`-a`/`--hac-path`/`--node` by hand. If the command changes state,
+   also `addWriteFlags(cmd, &<name>Opts)` (production confirmation + `--yes`). Then `runOnHAC(<name>Opts, fn)` or
+   `newHACClient(<name>Opts)`. Project/subscription come from the global flags. Data goes to stdout via `fmt`
+   (multi-target: to the `out` writer `runOnHAC` passes), messages via `pterm` (stderr). Reuse existing flag names
+   for the same meaning (`-f/--format`, `-n/--max-count`, `-l/--locale`) and add an `Example:`.
 4. **Injection safety** — never `Sprintf` user input into a query or script unescaped. Use
    `escapeSQLString`, `groovyQuote`, `validateTypeCode`, `validateLocale` from `cmd/escape.go`.
 5. **Tests** — pure helpers in `cmd/<name>_test.go`; HTTP behaviour in `internal/hac/<name>_test.go`
@@ -22,7 +26,6 @@ Follow the checklist in order; do not skip steps.
 6. **Docs** — add the command to the "Commands Reference" table and file list in `CLAUDE.md`,
    to the "HAC Endpoints" table if a new endpoint was added, and a section to `README.adoc`.
 7. **Verify** — `make check` (vet + lint + test) and `make build && ./bin/hac <name> --help`.
-   Regenerate completions with `make completion`.
 
 Do not run the new command against a real environment unless the user asks; if it changes state
 (writes config, clears caches, commits data), ask before running it.

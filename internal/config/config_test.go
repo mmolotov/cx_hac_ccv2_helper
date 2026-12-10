@@ -78,3 +78,19 @@ func TestSaveLoadProjectRoundtrip(t *testing.T) {
 		t.Errorf("LoadProject(missing) = %v, %v; want nil, nil", missing, err)
 	}
 }
+
+func TestDeleteProject(t *testing.T) {
+	t.Setenv("HAC_HELPER_CONFIG_DIR", t.TempDir())
+	if err := SaveProject("shop", ProjectConfig{Type: "direct", HACURL: "https://x"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := DeleteProject("shop"); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := LoadProject("shop"); err != nil || p != nil {
+		t.Errorf("after delete: %v, %v; want nil, nil", p, err)
+	}
+	if err := DeleteProject("shop"); err != nil {
+		t.Errorf("deleting a missing project: %v", err)
+	}
+}

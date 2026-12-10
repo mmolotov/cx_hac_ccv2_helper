@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/config"
@@ -43,7 +45,7 @@ func runConfigSetup(_ *cobra.Command, _ []string) error {
 
 // setupDirect configures a direct project (no CCV2 portal): just a HAC URL + credentials.
 func setupDirect(projectName string) error {
-	masterPwd, err := ui.PromptPassword("Vault master password")
+	masterPwd, err := vaultMasterPassword()
 	if err != nil {
 		return err
 	}
@@ -114,7 +116,7 @@ func setupCCV2(projectName string) error {
 		return err
 	}
 
-	masterPwd, err := ui.PromptPassword("Vault master password (to store creadationals locally in the encrypted file)")
+	masterPwd, err := vaultMasterPassword()
 	if err != nil {
 		return err
 	}
@@ -131,8 +133,8 @@ func setupCCV2(projectName string) error {
 		}
 	}
 
-	// SAP credentials — reuse from vault or prompt for new.
-	sapLogin, sapPwd, err := promptSAPCreds(existingCreds)
+	// SAP credentials — an S-user from the vault or a new one.
+	sapLogin, sapPwd, err := promptSAPCreds(store, existingCreds.SAPLogin)
 	if err != nil {
 		return err
 	}
@@ -170,6 +172,9 @@ func setupCCV2(projectName string) error {
 		SAPPassword: sapPwd,
 	}); err != nil {
 		spinner.Fail("Authentication failed")
+		if errors.Is(err, portal.ErrLoginRejected) {
+			return fmt.Errorf("%w — if the password of %s was rotated, run 'hac credentials sap-password'", err, sapLogin)
+		}
 		return err
 	}
 	spinner.Success("Authenticated")
@@ -243,6 +248,7 @@ func setupCCV2(projectName string) error {
 	}
 	projCreds.Subscriptions[subAlias] = subCreds
 	store.Projects[projectName] = projCreds
+	setSAPPassword(store, sapLogin, sapPwd) // just verified by the portal login: current for every subscription of this S-user
 	if err := config.SaveCredentials(store, masterPwd); err != nil {
 		return fmt.Errorf("saving credentials vault: %w", err)
 	}
@@ -269,22 +275,39 @@ func setupCCV2(projectName string) error {
 	return pterm.DefaultTable.WithHasHeader().WithData(summaryData).Render()
 }
 
-// promptSAPCreds offers to reuse existing SAP credentials or prompts for new ones.
-func promptSAPCreds(existing config.SubCreds) (login, password string, err error) {
-	if existing.SAPLogin != "" {
-		reuse, err := ui.PromptConfirm(fmt.Sprintf("Reuse existing SAP credentials (%s)?", existing.SAPLogin))
+// promptSAPCreds offers the S-users already in the vault (this subscription's first), or asks for a
+// new one. A known S-user keeps its stored password; the portal login that follows verifies it.
+func promptSAPCreds(store *config.CredentialsStore, current string) (login, password string, err error) {
+	known := sapLogins(store)
+	if len(known) > 0 {
+		const other = "Another S-user..."
+		items := []string{}
+		if current != "" {
+			items = append(items, current)
+		}
+		for _, l := range known {
+			if !strings.EqualFold(l, current) {
+				items = append(items, l)
+			}
+		}
+		choice, err := ui.PromptSelect("SAP login (s-user)", append(items, other))
 		if err != nil {
 			return "", "", err
 		}
-		if reuse {
-			return existing.SAPLogin, existing.SAPPassword, nil
+		if choice != other {
+			password, _ := sapPasswordOf(store, choice)
+			return choice, password, nil
 		}
 	}
-	login, err = ui.PromptText("SAP login (s-user)")
-	if err != nil {
+	if login, err = ui.PromptText("SAP login (s-user)"); err != nil {
 		return "", "", err
 	}
-	password, err = ui.PromptPassword("SAP password")
+	login = strings.TrimSpace(login)
+	if password, ok := sapPasswordOf(store, login); ok {
+		pterm.Info.Printf("Using the stored password of %s.\n", login)
+		return login, password, nil
+	}
+	password, err = ui.PromptPassword(fmt.Sprintf("SAP password for %s", login))
 	return login, password, err
 }
 

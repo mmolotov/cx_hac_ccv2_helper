@@ -17,7 +17,8 @@ Rules:
 Provide:
 1. The FlexibleSearch query
 2. A brief explanation of what it does
-3. The command: `./bin/hac -p <project> -e <env> flexsearch "<query>" [-f csv] [--max-count N]`
+3. The command: `./bin/hac flexsearch -p <project> -e <env> "<query>" [-f csv|json] [-o file] [--max-count N]`
+   (subcommand first: permission rules in `.claude/settings.json` match on `./bin/hac <subcommand>`)
 
 If the user gave a project/environment (or asked to run it), build with `make build` if `bin/hac` is missing,
 run the query and summarise the result. FlexibleSearch is read-only, so running it needs no extra confirmation.

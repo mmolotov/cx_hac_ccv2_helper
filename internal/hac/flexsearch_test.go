@@ -97,3 +97,16 @@ func TestExecuteFlexSearchHTMLResponse(t *testing.T) {
 		t.Fatal("expected error on HTML response")
 	}
 }
+
+func TestLogin_LoginPageAfterPost(t *testing.T) {
+	const loginPage = `<html><form><input name="j_password"/><input type="hidden" name="_csrf" value="tok"/></form></html>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(loginPage))
+	}))
+	defer srv.Close()
+
+	err := newTestClient(srv.URL).Login("admin", "nimda")
+	if err == nil || !strings.Contains(err.Error(), "login page returned") {
+		t.Fatalf("expected login failure, got %v", err)
+	}
+}

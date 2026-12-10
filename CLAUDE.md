@@ -9,7 +9,6 @@ make build      # bin/hac with version from git describe
 make test       # go test ./...
 make check      # vet + golangci-lint (.golangci.yml) + tests — run before finishing a change
 make cover      # coverage summary
-make completion # regenerate completion.sh (zsh)
 ```
 
 Claude Code hooks (`.claude/settings.json`): every edited `.go` file is gofmt'ed and its package vetted;
@@ -21,9 +20,12 @@ runs vet, `go test -race` and golangci-lint on push/PR.
 - **Secrets:** config lives in `~/.config/hac/` (or `HAC_HELPER_CONFIG_DIR`). A legacy `./.config/`
   in the working directory is still used if present. It holds `credentials.enc` and `sessions/*.json`
   (live portal cookies). Never read, print or copy these; access is denied in `.claude/settings.json`.
-- **State-changing commands:** `groovy --commit`, `config set`, `loglevel`, `cache clear`, `auth`,
-  `config setup/refresh` hit real environments — ask before running. Environments `p*` are production.
-  Read-only commands (`flexsearch`, `count`, `enumcodes`, `cronjobs`, `uptime`, `config get`) are pre-allowed.
+  `HAC_VAULT_PASSWORD_CMD` (a shell command printing the master password) replaces the vault prompt.
+- **State-changing commands:** `groovy --commit`, `prop set`, `loglevel`, `cache clear`, `auth`,
+  `config setup/refresh/remove` hit real environments or delete local data — ask before running. Environments `p*` are production:
+  the state-changing ones prompt for confirmation there, which fails without a TTY — add `--yes` only after
+  the user approved that exact command.
+  Read-only commands (`flexsearch`, `count`, `enumcodes`, `cronjobs`, `uptime`, `prop get`, `config list`) are pre-allowed.
 - **Injection:** never `Sprintf` user input into FlexibleSearch/Groovy. Use `cmd/escape.go`:
   `escapeSQLString`, `groovyQuote`, `validateTypeCode`, `validateLocale`.
 
@@ -35,31 +37,47 @@ Go CLI tool (Cobra) that authenticates against `portal.commerce.ondemand.com` vi
 
 ```
 cmd/
-  root.go             — Cobra root, global flags (--project/-p default "local", --subscription/-s, --debug)
-  defaults.go         — Shared flag defaults: defaultProject="local", defaultSubscription="t1",
-                        defaultEnvironment="d1", defaultAspect="backoffice", defaultHACPath="/hac"
+  root.go             — Cobra root, global flags -p/--project, -s/--subscription (defaults from
+                        HAC_PROJECT/HAC_SUBSCRIPTION, else "local"/"t1"), --debug
+  defaults.go         — Shared flag defaults (defaultProject="local", defaultSubscription="t1",
+                        defaultEnvironment="d1", defaultAspect="backoffice", defaultHACPath="/hac",
+                        allTargets="all"), env var names, envOr()
   run_hac.go          — Shared HAC target resolution:
-                          HACRunOpts struct, runOnHAC(), newHACClient(), resolveProjectSub(),
-                          resolveHACTargets(), warnIfStale()
-  auth.go             — auth login/logout/status
-  config.go           — configCmd root registration only
-  configuration.go    — configuration subcommand root
-  configuration_get.go  — config get <key>... via HAC Groovy console
-  configuration_set.go  — config set key=value... via HAC platform configstore; parseKVPairs()
+                          HACRunOpts struct, addHACFlags(), addWriteFlags(), runOnHAC()/runOnHACTo(w),
+                          newHACClient(), resolveHACTargets(), aspectsForNode(), confirmProduction(),
+                          vaultMasterPassword() ($HAC_VAULT_PASSWORD_CMD or prompt), loadVault(), warnIfStale()
+  completion.go       — shell completion of -p/-s/-e/-a values from project YAML
+  auth.go             — auth login/logout
+  config.go           — configCmd root (setup of hac itself — not SAP properties)
+  config_projects.go  — config list [--creds], config remove <project> [-s] (config + vault + sessions)
+  prop.go             — prop subcommand root (no aliases: keeps the settings.json ask rules exact)
+  prop_get.go         — prop get <key>... via HAC Groovy console
+  prop_set.go         — prop set key=value... via HAC platform configstore; parseKVPairs()
   config_setup.go     — config setup wizard
-  config_refresh.go   — config refresh
-  flexsearch.go       — flexsearch command (FlexibleSearch + SQL); printQueryResults/Table/CSV
+  config_refresh.go   — config refresh; portalSession() (cached session or SAML login), portalRelogin();
+                        refreshDoAuth(): the one SAML login (auth login, refresh, deployed), asks once for a
+                        new SAP password on portal.ErrLoginRejected and saves it via setSAPPassword()
+  deployed.go         — deployed [-e env...|all] [-f/-o]; deployments + builds from the portal;
+                        currentDeployment()
+  flexsearch.go       — flexsearch command (FlexibleSearch + SQL); checkFormat; queryOutput (-f/-o/--sep,
+                        shared by flexsearch/enumcodes/cronjobs), warnIfTruncated, printQueryTable/CSV/JSON
   enumcodes.go        — enumcodes command
   groovy.go           — groovy command (script/file/dir/stdin)
-  credentials.go      — credentials list/delete
+  credentials.go      — credentials root (passwords only; projects are listed/removed via config)
   credentials_edit.go — credentials edit <project> [-s] [-e]; effectiveHACCreds(), setEnvHACCreds()
+  credentials_sap.go  — credentials sap-password [--no-verify]; sapLogins(), setSAPPassword() (all
+                        subscriptions of one S-user); used by refreshDoAuth's retry on ErrLoginRejected
   loglevel.go         — loglevel <logger>=<LEVEL>...; POST /platform/log4j/changeLevel
   cache.go            — cache clear; POST /monitoring/cache/regionCache/clear
   count.go            — count <TypeCode> [--where]; buildCountQuery(); wraps FlexSearch
-  cronjobs.go         — cronjobs --cronjob|--job|--bean [--like] [-f table|csv];
+  cronjobs.go         — cronjobs --cronjob|--job|--bean [--like] [-f table|csv|json] [-o file];
                           buildCronJobsCondition(); wraps FlexSearch
-  uptime.go           — uptime [--format datetime|timestamp]; Groovy: getRuntimeMXBean().getStartTime();
+  uptime.go           — uptime [-f datetime|timestamp]; Groovy: getRuntimeMXBean().getStartTime();
                           formatDuration()
+  mcp.go              — hac mcp: stdio MCP server (go-sdk) for one -p/-s; tools flexsearch, groovy, prop_get,
+                        uptime, prop_set, loglevel, deployed; mcpConfirm() asks via elicitation (multi round-trip input
+                        request) before any p* HAC call, groovy commit, prop_set, loglevel; fails closed.
+                        Sets portalLoginDisabled: no OTP without a terminal, the error says to run auth login
   escape.go           — escapeSQLString, groovyQuote, validateTypeCode, validateLocale
 
 internal/
@@ -82,11 +100,15 @@ internal/
   portal/
     client.go         — PortalClient: http.Client + cookiejar + TLS skip verify
     auth.go           — IAS OAuth2 SSO flow; goquery HTML parsing
-    api.go            — GetEnvironments, GetEnvironment, GetServices; ErrSessionExpired
-    session.go        — SessionCache load/save at <configDir>/sessions/{project}_{subscription}.json
+    api.go            — v1: GetEnvironments, GetEnvironment, GetServices; v2 (management API schema on the
+                        portal session): GetDeployments, GetBuild → BuildInfo{CommerceVersion(), Revision()};
+                        ErrSessionExpired
+    session.go        — SessionCache load/save at <configDir>/sessions/{project}_{subscription}.json;
+                        sliding 15 min expiry (portal ends sessions after ~15-20 min), renewed by keepPortalSession() after each successful portal call
   ui/
     prompt.go         — PromptPassword, PromptOTP, PromptText, PromptTextDefault,
                         PromptConfirm, PromptSelect
+    tty_*.go          — attachTTY; DetachStdio (hac mcp: protocol on dup'ed fds, fd 0 → /dev/null, fd 1 → stderr)
 ```
 
 ### Key Pattern: Multi-Target HAC Execution
@@ -94,28 +116,37 @@ internal/
 All commands that execute against HAC use `runOnHAC` (multi-target) or `newHACClient` (single-target):
 
 ```go
-// Multi-target (groovy, config get/set, loglevel, cache, uptime) — runs on all aspects/nodes
-return runOnHAC(HACRunOpts{
-    Project:      project,
-    Subscription: subscription,      // default: "t1"
-    Environment:  env,               // default: "d1"
-    Aspects:      aspects,           // nil = all aspects
-    HACPath:      defaultHACPath,    // "/hac"
-}, func(client *hac.Client, target hac.Target) error {
-    return execMyCmd(client, target)
+var myOpts HACRunOpts
+
+func init() {
+    rootCmd.AddCommand(myCmd)
+    addHACFlags(myCmd, &myOpts, allTargets)    // registers -e, -a (default here: all), --hac-path, --node
+    addWriteFlags(myCmd, &myOpts)              // only if it changes state: --yes + production prompt
+}
+
+// Multi-target (prop get/set, loglevel, cache, uptime: every replica; groovy: one node per aspect
+// unless --all-nodes, via OneNode)
+return runOnHAC(myOpts, func(client *hac.Client, target hac.Target, out io.Writer) error {
+    return execMyCmd(client, out)              // print data to out: "[node] " prefix when several targets
 })
 
-// Single-target (flexsearch, enumcodes, count, cronjobs)
-client, err := newHACClient(project, subscription, environment, aspect, hacPath)
+// Single-target (flexsearch, enumcodes, count, cronjobs): addHACFlags(..., defaultAspect)
+client, err := newHACClient(myOpts)            // errors unless exactly one aspect (not "all")
 ```
 
-`resolveHACTargets` is the shared core inside `run_hac.go`: loads project config + vault, resolves HAC credentials, expands aspects → targets. Handles both `direct` and `ccv2` project types transparently. Empty `Aspects` slice = all aspects.
+`resolveHACTargets` is the shared core inside `run_hac.go`: takes project/subscription from the global flags,
+validates subscription/environment/aspects (errors list the available values), narrows to the aspect that
+owns `--node`, asks for production confirmation if `Writes` — all *before* prompting for the vault password —
+then resolves HAC credentials and expands aspects → targets. Handles both `direct` and
+`ccv2` project types transparently.
 
 ### HACRunOpts fields
-- `Aspects []string` — nil/empty → all aspects (same as `AllAspects=true`)
-- `AllAspects bool` — explicit all-aspects flag (for groovy's `--all-aspects`)
-- `Node string` — pin to specific cluster node via ROUTE cookie (groovy `--node`)
-- `HACPath string` — path within aspect URL, default `"/hac"`
+- `Environment string` — `-e`, default `$HAC_ENVIRONMENT` or `"d1"`
+- `Aspects []string` — `-a`; empty or containing `"all"` → all aspects
+- `HACPath string` — `--hac-path`, default `"/hac"`
+- `Node string` — `--node`: pin to a cluster node via ROUTE cookie; the aspect is the one whose `Routes` list it
+- `OneNode bool` — keep one replica per aspect (first route, as single-target commands); groovy sets it unless `--all-nodes`
+- `Writes bool` / `Yes bool` — set by `addWriteFlags`; groovy sets `Writes = --commit` at run time
 
 ### Config Model Hierarchy
 
@@ -127,6 +158,9 @@ client, err := newHACClient(project, subscription, environment, aspect, hacPath)
 - `Routes` = READY replica names (ROUTE cookie values for node pinning)
 
 ### IAS OAuth2 Flow (`internal/portal/auth.go`)
+
+`Authenticate` starts every login with an empty cookie jar (so a retry is clean). After the password step a
+2FA form is expected; any other page returns `ErrLoginRejected` (wrong / rotated / expired password).
 
 1. **initSession** — GET portal environments page → JS redirect → IAS login form
 2. **submitForm(loginURL, +j_username)** — submit username → intermediate form
@@ -158,33 +192,48 @@ All POST requests include `_csrf` in form body (where applicable) + `X-CSRF-TOKE
 
 | Command | Flags | Notes |
 |---------|-------|-------|
-| `auth login/logout/status` | `-p`, `-s` | Requires both flags (no defaults) |
-| `config setup` | `-p` | Interactive wizard; saves `LastUpdated` |
-| `config refresh` | `-p`, `-s` | Requires both flags; reuses session if valid |
-| `config get <key>...` | `-p`(local), `-s`(t1), `-e`(d1), `-a`(all) | Groovy: `configurationService.getConfiguration().getString()` |
-| `config set key=val...` | `-p`(local), `-s`(t1), `-e`(d1), `-a`(all), `--hac-path` | POST to `/platform/configstore` |
-| `flexsearch [query]` | `-p`(local), `-s`(t1), `-e`(d1), `--aspect`(backoffice), `-f table\|csv` | stdin if no arg |
-| `enumcodes <TypeCode>` | `-p`(local), `-s`(t1), `-e`(d1), `-l en` | Fixed FlexSearch query |
-| `groovy [script\|file\|dir]` | `-p`(local), `-s`(t1), `-e`(d1), `-a`(backoffice), `--all-aspects`, `--node`, `--commit` | stdin if no arg |
-| `credentials list/delete <project>` | — | Vault management |
-| `credentials edit <project>` | `-s`, `-e` | Edit SAP / default HAC / per-env HAC creds; offers HAC login check |
-| `loglevel <logger>=<LEVEL>...` | `-p`(local), `-s`(t1), `-e`(d1), `-a`(all), `--all-aspects` | Levels: TRACE DEBUG INFO WARN ERROR FATAL OFF |
-| `cache clear` | `-p`(local), `-s`(t1), `-e`(d1), `-a`(all), `--all-aspects` | Clears region cache on all targeted nodes |
-| `count <TypeCode>` | `-p`(local), `-s`(t1), `-e`(d1), `--aspect`(backoffice), `--where` | `SELECT count({PK}) FROM {T} [WHERE ...]` |
-| `cronjobs` | `-p`(local), `-s`(t1), `-e`(d1), `-c\|-j\|-b`, `--like`, `--max-count`(200), `-f table\|csv` | One of -c/-j/-b required |
-| `uptime` | `-p`(local), `-s`(t1), `-e`(d1), `-a`(all), `--format datetime\|timestamp` | Groovy: `getRuntimeMXBean().getStartTime()` |
+Global: `-p` (`$HAC_PROJECT` or local), `-s` (`$HAC_SUBSCRIPTION` or t1), `--debug`.
+Every HAC command also takes `-e` (`$HAC_ENVIRONMENT` or d1), `-a` (repeatable; `all` = every aspect), `--hac-path`,
+`--node`. State-changing ones (`prop set`, `loglevel`, `cache clear`, `groovy --commit`) add `-y/--yes`.
+
+| Command | Default `-a` | Own flags | Notes |
+|---------|--------------|-----------|-------|
+| `auth login/logout` | — | — | |
+| `config list` | — | `--creds` | Projects, subscriptions, envs, config age, session; no vault password without `--creds` |
+| `config remove <project>` | — | `-s` (explicit only) | Deletes config file/subscription, vault entry, sessions |
+| `config setup` | — | — | Interactive wizard; saves `LastUpdated` |
+| `config refresh` | — | — | Reuses portal session if valid |
+| `prop get <key>...` | all | — | Groovy: `configurationService.getConfiguration().getString()` |
+| `prop set key=val...` | all | — | POST to `/platform/configstore` |
+| `flexsearch [query]` | backoffice | `--sql`, `-n`(200), `-f`/`-o`/`--sep`, `-l`, `--query-timeout` | stdin if no arg; one aspect only |
+| `enumcodes <TypeCode>` | backoffice | `-l`(en), `-n`(1000), `-f`/`-o`/`--sep` | Fixed FlexSearch query |
+| `count <TypeCode>` | backoffice | `--where` | `SELECT count({PK}) FROM {T} [WHERE ...]` |
+| `cronjobs` | backoffice | `-c\|-j\|-b`, `--like`, `-n`(200), `-f`/`-o`/`--sep` | One of -c/-j/-b required |
+| `groovy [script\|file\|dir]` | backoffice | `--commit`, `--all-nodes`, `-y` | stdin if no arg; one node per aspect by default |
+| `loglevel <logger>=<LEVEL>...` | all | — | Levels: TRACE DEBUG INFO WARN ERROR FATAL OFF |
+| `cache clear` | all | — | Clears region cache on all targeted nodes |
+| `uptime` | all | `-f datetime\|timestamp` | Groovy: `getRuntimeMXBean().getStartTime()` |
+| `deployed` | — | `-e`(repeatable, `all`), `-f`/`-o`/`--sep` | Portal, not HAC: commerce version, build, branch, revision |
+| `mcp` | — | — | stdio MCP server; needs `HAC_VAULT_PASSWORD_CMD`; p*, groovy commit, prop_set, loglevel confirmed via elicitation |
+| `credentials edit <project>` | — | `-s`, `-e` | Menu for subscription unless `-s`/`$HAC_SUBSCRIPTION` given; offers HAC login check |
+| `credentials sap-password` | — | `--no-verify` | New S-user password into every subscription using it; verified by a portal login |
+
+### Output convention
+
+stdout carries only data (query results, script output, `key = value`); everything else — pterm messages,
+spinners, prompts — goes to stderr (`pterm.SetDefaultOutput(os.Stderr)` in `Execute`, prompts via `ui.out()`).
+Prompts read the terminal: when stdin is piped, `ui.attachTTY` dups `/dev/tty` onto fd 0 (readline uses fd 0).
+Print data with `fmt` to stdout, never with `pterm`. In multi-target commands print to the `out` writer that
+`runOnHAC` passes: with several targets it prefixes every line with `[replica]` (`prefixWriter`), so output
+saved to a file still says which node it came from; with one target it is plain stdout.
 
 ### Adding New HAC Commands
 
-1. Create `cmd/mycommand.go`
-2. Declare flags + cobra command
-3. Call `runOnHAC(HACRunOpts{...}, fn)` for multi-target or `newHACClient(...)` for single-target
-4. Add the HAC method to `internal/hac/` (follow pattern of `configstore.go` or `loglevel.go`)
-5. Add tests: pure functions in `cmd/`, HTTP handler tests in `internal/hac/` using `newTestClient`
-6. Update the tables in this file and `README.adoc`; run `make check`
-
-The `/new-hac-command` slash command walks through this checklist.
+Follow `/new-hac-command` (`.claude/commands/new-hac-command.md`) — the full checklist lives there.
 
 ### Adding New Portal API Calls
 
 Add methods to `*PortalClient` in `internal/portal/api.go`. Use `apiGet()` which returns `ErrSessionExpired` on HTML response (session expired).
+Get a client with `portalSession()`; on `ErrSessionExpired` call `portalRelogin()` once and retry (see `deployed.go`).
+The v2 paths follow the Cloud Portal management API spec (`commerce-cloud-management-api-v2.yaml`, e.g. in the
+SAP Commerce IntelliJ plugin repo), served on `portal.commerce.ondemand.com` with the session cookies.

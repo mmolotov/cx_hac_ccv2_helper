@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -11,10 +13,8 @@ import (
 )
 
 var (
-	uptimeEnv        string
-	uptimeAspects    []string
-	uptimeAllAspects bool
-	uptimeFormat     string
+	uptimeOpts   HACRunOpts
+	uptimeFormat string
 )
 
 const uptimeScript = `java.lang.management.ManagementFactory.getRuntimeMXBean().getStartTime()`
@@ -24,38 +24,29 @@ var uptimeCmd = &cobra.Command{
 	Short: "Show node start time and uptime via HAC Groovy console",
 	Example: `  hac uptime
   hac uptime --format timestamp
-  hac uptime -a backoffice -a api`,
+  hac uptime -a backoffice -a api
+  hac uptime --node api-8477ccd75c-jwxwn`,
 	Args: cobra.NoArgs,
 	RunE: runUptime,
 }
 
 func init() {
 	rootCmd.AddCommand(uptimeCmd)
-	f := uptimeCmd.Flags()
-	f.StringVarP(&uptimeEnv, "environment", "e", defaultEnvironment, "environment code")
-	f.StringSliceVarP(&uptimeAspects, "aspect", "a", nil, "aspect(s) to target (default: all)")
-	f.BoolVar(&uptimeAllAspects, "all-aspects", false, "target all configured aspects")
-	f.StringVar(&uptimeFormat, "format", "datetime", "output format: datetime (ISO) or timestamp (ms)")
+	addHACFlags(uptimeCmd, &uptimeOpts, allTargets)
+	uptimeCmd.Flags().StringVarP(&uptimeFormat, "format", "f", "datetime", "start time format: datetime (ISO) or timestamp (ms)")
 }
 
 func runUptime(_ *cobra.Command, _ []string) error {
-	project, subscription, err := resolveProjectSub(defaultSubscription)
-	if err != nil {
+	if err := checkFormat(uptimeFormat, "datetime", "timestamp"); err != nil {
 		return err
 	}
-	return runOnHAC(HACRunOpts{
-		Project:      project,
-		Subscription: subscription,
-		Environment:  uptimeEnv,
-		Aspects:      uptimeAspects,
-		AllAspects:   uptimeAllAspects,
-		HACPath:      defaultHACPath,
-	}, func(client *hac.Client, target hac.Target) error {
-		return execUptime(client, target, uptimeFormat)
+	// uptime labels every line itself, even for one node: which node it is matters here.
+	return runOnHAC(uptimeOpts, func(client *hac.Client, target hac.Target, _ io.Writer) error {
+		return execUptime(client, os.Stdout, target, uptimeFormat)
 	})
 }
 
-func execUptime(client *hac.Client, target hac.Target, format string) error {
+func execUptime(client *hac.Client, w io.Writer, target hac.Target, format string) error {
 	result, err := client.ExecuteScript(hac.ScriptRequest{Script: uptimeScript})
 	if err != nil {
 		return err
@@ -76,9 +67,9 @@ func execUptime(client *hac.Client, target hac.Target, format string) error {
 
 	switch format {
 	case "timestamp":
-		fmt.Printf("[%s] started=%d  uptime=%s\n", target.Tag, ms, formatDuration(uptime))
+		fmt.Fprintf(w, "[%s] started=%d  uptime=%s\n", targetLabel(target), ms, formatDuration(uptime))
 	default:
-		fmt.Printf("[%s] started=%s  uptime=%s\n", target.Tag, startTime.Format(time.RFC3339), formatDuration(uptime))
+		fmt.Fprintf(w, "[%s] started=%s  uptime=%s\n", targetLabel(target), startTime.Format(time.RFC3339), formatDuration(uptime))
 	}
 	return nil
 }

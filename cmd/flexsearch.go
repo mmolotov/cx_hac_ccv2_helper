@@ -2,12 +2,16 @@ package cmd
 
 import (
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
+	"unicode/utf8"
 
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/hac"
 	"github.com/pterm/pterm"
@@ -15,12 +19,10 @@ import (
 )
 
 var (
-	flexEnvironment        string
-	flexAspect             string
-	flexHACPath            string
+	flexOpts               HACRunOpts
 	flexSQL                bool
 	flexMaxCount           int
-	flexFormat             string
+	flexOut                queryOutput
 	flexLocale             string
 	flexQueryTimeout       int
 	flexCancelQueryTimeout int
@@ -29,32 +31,29 @@ var (
 var flexSearchCmd = &cobra.Command{
 	Use:   "flexsearch [query]",
 	Short: "Execute a FlexibleSearch or SQL query via HAC",
-	Args:  cobra.MaximumNArgs(1),
-	RunE:  runFlexSearch,
+	Example: `  hac flexsearch "SELECT {PK},{code} FROM {Product}"
+  hac flexsearch --sql "SELECT * FROM products" -f csv > products.csv
+  hac flexsearch "SELECT {code} FROM {Product}" -o products.csv -n 5000
+  cat query.fxs | hac flexsearch -e s1 -f json | jq '.[].code'`,
+	Args: cobra.MaximumNArgs(1),
+	RunE: runFlexSearch,
 }
 
 func init() {
 	rootCmd.AddCommand(flexSearchCmd)
+	addHACFlags(flexSearchCmd, &flexOpts, defaultAspect)
 	f := flexSearchCmd.Flags()
-	f.StringVarP(&flexEnvironment, "environment", "e", defaultEnvironment, "environment code")
-	f.StringVar(&flexAspect, "aspect", defaultAspect, "aspect: api, backoffice, processing, storefront (or full CCV2 code)")
-	f.StringVar(&flexHACPath, "hac-path", defaultHACPath, "path to HAC within the aspect URL")
 	f.BoolVar(&flexSQL, "sql", false, "execute as direct SQL (default: FlexibleSearch)")
 	f.IntVarP(&flexMaxCount, "max-count", "n", 200, "maximum number of results")
-	f.StringVarP(&flexFormat, "format", "f", "table", "output format: table or csv")
 	f.StringVarP(&flexLocale, "locale", "l", "", "locale for query execution (e.g. en, de)")
 	f.IntVar(&flexQueryTimeout, "query-timeout", 0, "query timeout in milliseconds (0 = disabled)")
 	f.IntVar(&flexCancelQueryTimeout, "cancel-query-timeout", 0, "cancel query timeout in milliseconds (0 = disabled)")
+	addOutputFlags(flexSearchCmd, &flexOut)
 }
 
 func runFlexSearch(_ *cobra.Command, args []string) error {
-	if flagProject == "" {
-		return fmt.Errorf("--project flag is required")
-	}
-	project := flagProject
-	subscription := flagSubscription
-	if subscription == "" {
-		subscription = defaultSubscription
+	if err := flexOut.resolve(); err != nil {
+		return err
 	}
 
 	// Resolve query: positional arg or stdin.
@@ -75,7 +74,7 @@ func runFlexSearch(_ *cobra.Command, args []string) error {
 		return fmt.Errorf("provide a query as an argument or via stdin")
 	}
 
-	client, err := newHACClient(project, subscription, flexEnvironment, flexAspect, flexHACPath)
+	client, err := newHACClient(flexOpts)
 	if err != nil {
 		return err
 	}
@@ -105,7 +104,11 @@ func runFlexSearch(_ *cobra.Command, args []string) error {
 		pterm.Debug.Printf("Server execution time: %dms\n", result.ExecutionTime)
 	}
 
-	return printQueryResults(result, flexFormat)
+	if err := flexOut.write(result); err != nil {
+		return err
+	}
+	warnIfTruncated(result, flexMaxCount)
+	return nil
 }
 
 // valueToString converts a JSON-decoded value to a human-readable string.
@@ -123,12 +126,89 @@ func valueToString(v interface{}) string {
 	return fmt.Sprintf("%v", v)
 }
 
-func printQueryResults(result *hac.QueryResult, format string) error {
-	switch format {
+// checkFormat rejects a --format value outside allowed, before anything is sent to HAC.
+func checkFormat(format string, allowed ...string) error {
+	if !slices.Contains(allowed, format) {
+		return fmt.Errorf("invalid --format %q: use one of %s", format, strings.Join(allowed, ", "))
+	}
+	return nil
+}
+
+// queryOutput holds the result flags shared by the query commands: -f, -o, --sep.
+type queryOutput struct {
+	format string
+	file   string
+	sep    string
+}
+
+func addOutputFlags(cmd *cobra.Command, o *queryOutput) {
+	f := cmd.Flags()
+	f.StringVarP(&o.format, "format", "f", "", "table, csv or json (default: from the -o extension, else table)")
+	f.StringVarP(&o.file, "output", "o", "", "write the result to this file instead of stdout (overwrites)")
+	f.StringVar(&o.sep, "sep", ";", `CSV separator, one character ('\t' = tab)`)
+}
+
+// resolve fills in the format and validates the flags before anything is sent to HAC.
+func (o *queryOutput) resolve() error {
+	if o.format == "" {
+		o.format = "table"
+		if ext := strings.ToLower(filepath.Ext(o.file)); ext == ".csv" || ext == ".json" {
+			o.format = ext[1:]
+		}
+	}
+	if err := checkFormat(o.format, "table", "csv", "json"); err != nil {
+		return err
+	}
+	if o.sep == `\t` {
+		o.sep = "\t"
+	}
+	if utf8.RuneCountInString(o.sep) != 1 || strings.ContainsAny(o.sep, "\"\r\n") {
+		return fmt.Errorf("invalid --sep %q: use one character other than a quote or newline", o.sep)
+	}
+	if o.file != "" {
+		if _, err := os.Stat(filepath.Dir(o.file)); err != nil {
+			return fmt.Errorf("invalid --output: %w", err)
+		}
+	}
+	return nil
+}
+
+// write prints the result to stdout, or to the -o file.
+func (o *queryOutput) write(result *hac.QueryResult) error {
+	if o.file == "" {
+		return o.print(os.Stdout, result)
+	}
+	f, err := os.Create(o.file)
+	if err != nil {
+		return err
+	}
+	if err := o.print(f, result); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	pterm.Success.Printf("%d row(s) written to %s\n", len(result.Results), o.file)
+	return nil
+}
+
+func (o *queryOutput) print(w io.Writer, result *hac.QueryResult) error {
+	switch o.format {
 	case "csv":
-		return printQueryCSV(os.Stdout, result)
+		sep, _ := utf8.DecodeRuneInString(o.sep)
+		return printQueryCSV(w, result, sep)
+	case "json":
+		return printQueryJSON(w, result)
 	default:
-		return printQueryTable(os.Stdout, result)
+		return printQueryTable(w, result)
+	}
+}
+
+// warnIfTruncated flags a result that hit the row limit: HAC does not report the total count.
+func warnIfTruncated(result *hac.QueryResult, limit int) {
+	if limit > 0 && len(result.Results) >= limit {
+		pterm.Warning.Printf("%d rows = the row limit: the result is probably truncated, raise -n/--max-count\n", limit)
 	}
 }
 
@@ -149,9 +229,10 @@ func printQueryTable(out io.Writer, result *hac.QueryResult) error {
 	return w.Flush()
 }
 
-func printQueryCSV(out io.Writer, result *hac.QueryResult) error {
+// printQueryCSV writes NULL as an empty cell, so it is not confused with the string "NULL".
+func printQueryCSV(out io.Writer, result *hac.QueryResult, sep rune) error {
 	w := csv.NewWriter(out)
-	w.Comma = ';'
+	w.Comma = sep
 	if len(result.Headers) > 0 {
 		if err := w.Write(result.Headers); err != nil {
 			return err
@@ -160,7 +241,9 @@ func printQueryCSV(out io.Writer, result *hac.QueryResult) error {
 	for _, row := range result.Results {
 		strs := make([]string, len(row))
 		for i, v := range row {
-			strs[i] = valueToString(v)
+			if v != nil {
+				strs[i] = valueToString(v)
+			}
 		}
 		if err := w.Write(strs); err != nil {
 			return err
@@ -168,4 +251,30 @@ func printQueryCSV(out io.Writer, result *hac.QueryResult) error {
 	}
 	w.Flush()
 	return w.Error()
+}
+
+// printQueryJSON writes rows as an array of objects keyed by column header; repeated headers get _2, _3…
+func printQueryJSON(out io.Writer, result *hac.QueryResult) error {
+	keys := make([]string, len(result.Headers))
+	seen := map[string]int{}
+	for i, h := range result.Headers {
+		seen[h]++
+		keys[i] = h
+		if seen[h] > 1 {
+			keys[i] = fmt.Sprintf("%s_%d", h, seen[h])
+		}
+	}
+	rows := make([]map[string]any, 0, len(result.Results))
+	for _, row := range result.Results {
+		m := make(map[string]any, len(row))
+		for i, v := range row {
+			if i < len(keys) {
+				m[keys[i]] = v
+			}
+		}
+		rows = append(rows, m)
+	}
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(rows)
 }

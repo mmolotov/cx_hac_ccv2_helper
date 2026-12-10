@@ -2,9 +2,11 @@ package portal
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"sort"
@@ -12,7 +14,12 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/ui"
+	"golang.org/x/net/publicsuffix"
 )
+
+// ErrLoginRejected means IAS answered the password step with something other than the 2FA form:
+// in practice a wrong, rotated or expired SAP password (run with --debug to see the page).
+var ErrLoginRejected = errors.New("SAP login not accepted (wrong, rotated or expired password?)")
 
 const (
 	portalBase       = "https://portal.commerce.ondemand.com"
@@ -36,6 +43,13 @@ type AuthConfig struct {
 //  5. POST ACS → 2FA choice → TOTP entry → OTP → portal/login/callback → session
 func (c *PortalClient) Authenticate(subscriptionCode string, creds AuthConfig) error {
 	startURL := fmt.Sprintf(portalBase+subscriptionPath, subscriptionCode)
+
+	// Every login, also a retry with a new password, starts without cookies of earlier attempts.
+	jar, err := cookiejar.New(&cookiejar.Options{PublicSuffixList: publicsuffix.List})
+	if err != nil {
+		return err
+	}
+	c.jar, c.http.Jar = jar, jar
 
 	// Step 1: follow portal JS redirect → IAS login page.
 	loginURL, loginData, err := c.initSession(startURL)
@@ -174,7 +188,7 @@ func (c *PortalClient) handleACS(acsURL string, data map[string]string, idpSSOEn
 		return c.twoFactorAuth(doc, idpSSOEndpoint, xsrfProtection, jsessionid)
 	}
 
-	return fmt.Errorf("unexpected ACS response: no 2FA form found")
+	return ErrLoginRejected
 }
 
 // twoFactorChoiceTOTP selects TOTP as the 2FA method and returns the OTP

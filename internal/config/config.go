@@ -108,6 +108,18 @@ func SaveProject(name string, cfg ProjectConfig) error {
 	return nil
 }
 
+// DeleteProject removes the per-project config file; a missing file is not an error.
+func DeleteProject(name string) error {
+	dir, err := ProjectsDir()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, name+".yaml")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("deleting project config %q: %w", name, err)
+	}
+	return nil
+}
+
 // ListProjects returns the names of all projects that have a per-project config file.
 func ListProjects() ([]string, error) {
 	dir, err := ProjectsDir()

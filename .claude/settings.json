@@ -19,20 +19,22 @@
       "Bash(./bin/hac enumcodes:*)",
       "Bash(./bin/hac cronjobs:*)",
       "Bash(./bin/hac uptime:*)",
-      "Bash(./bin/hac config get:*)",
-      "Bash(./bin/hac auth status:*)",
+      "Bash(./bin/hac prop get:*)",
+      "Bash(./bin/hac config list)",
       "Bash(./bin/hac --help)",
       "Bash(./bin/hac --version)"
     ],
     "ask": [
-      "Bash(./bin/hac groovy:*)",
-      "Bash(./bin/hac config set:*)",
-      "Bash(./bin/hac loglevel:*)",
-      "Bash(./bin/hac cache:*)",
-      "Bash(./bin/hac credentials:*)",
-      "Bash(./bin/hac auth:*)",
-      "Bash(./bin/hac config setup:*)",
-      "Bash(./bin/hac config refresh:*)"
+      "Bash(./bin/hac *groovy*)",
+      "Bash(./bin/hac *prop set*)",
+      "Bash(./bin/hac *config refresh*)",
+      "Bash(./bin/hac *config remove*)",
+      "Bash(./bin/hac *config list --creds*)",
+      "Bash(./bin/hac *loglevel*)",
+      "Bash(./bin/hac *cache*)",
+      "Bash(./bin/hac *credentials*)",
+      "Bash(./bin/hac *auth login*)",
+      "Bash(./bin/hac *auth logout*)"
     ],
     "deny": [
       "Read(./.config/**)",
@@ -41,7 +43,7 @@
       "Edit(~/.config/hac/**)",
       "Bash(cat .config/*)",
       "Bash(cat ./.config/*)",
-      "Bash(cat ~/.config/hac/*)",
+      "Bash(*.config/hac*)",
       "Bash(*credentials.enc*)",
       "Bash(*sessions/*.json*)"
     ]

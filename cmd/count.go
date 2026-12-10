@@ -9,10 +9,8 @@ import (
 )
 
 var (
-	countEnvironment string
-	countAspect      string
-	countHACPath     string
-	countWhere       string
+	countOpts  HACRunOpts
+	countWhere string
 )
 
 var countCmd = &cobra.Command{
@@ -26,11 +24,8 @@ var countCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(countCmd)
-	f := countCmd.Flags()
-	f.StringVarP(&countEnvironment, "environment", "e", defaultEnvironment, "environment code")
-	f.StringVar(&countAspect, "aspect", defaultAspect, "aspect to target")
-	f.StringVar(&countHACPath, "hac-path", defaultHACPath, "path to HAC within the aspect URL")
-	f.StringVar(&countWhere, "where", "", "optional WHERE clause (without the WHERE keyword)")
+	addHACFlags(countCmd, &countOpts, defaultAspect)
+	countCmd.Flags().StringVar(&countWhere, "where", "", "optional WHERE clause (without the WHERE keyword)")
 }
 
 func buildCountQuery(typeCode, where string) string {
@@ -48,12 +43,7 @@ func runCount(_ *cobra.Command, args []string) error {
 	}
 	query := buildCountQuery(typeCode, countWhere)
 
-	project, subscription, err := resolveProjectSub(defaultSubscription)
-	if err != nil {
-		return err
-	}
-
-	client, err := newHACClient(project, subscription, countEnvironment, countAspect, countHACPath)
+	client, err := newHACClient(countOpts)
 	if err != nil {
 		return err
 	}
