@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # weekly: new CVEs appear without new commits
 
 permissions:
   contents: read
@@ -28,4 +30,12 @@ jobs:
           go-version-file: go.mod
       - uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.4.0
+          version: v2.16.0
+
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: golang/govulncheck-action@v1
+        with:
+          go-version-input: "" # default "stable" overrides go-version-file
+          go-version-file: go.mod

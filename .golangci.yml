@@ -15,6 +15,7 @@ linters:
       excludes:
         - G104 # duplicate of errcheck; std-error-handling preset covers Close/Discard
         - G304 # file paths come from our own config dir
+        - G124 # we are an HTTP client: Secure/HttpOnly/SameSite are Set-Cookie (server) attributes
   exclusions:
     presets:
       - std-error-handling

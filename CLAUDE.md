@@ -13,7 +13,8 @@ make cover      # coverage summary
 
 Claude Code hooks (`.claude/settings.json`): every edited `.go` file is gofmt'ed and its package vetted;
 on Stop, `go test ./...` runs if Go files changed and blocks on failure. CI (`.github/workflows/ci.yml`)
-runs vet, `go test -race` and golangci-lint on push/PR.
+runs vet, `go test -race`, golangci-lint and govulncheck on push/PR and weekly. Tag `v*` → GoReleaser
+(`.github/workflows/release.yml`, `.goreleaser.yaml`) publishes binaries. Dependabot: `.github/dependabot.yml`.
 
 ## Safety
 
