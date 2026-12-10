@@ -46,6 +46,7 @@ func runConfigRefresh(_ *cobra.Command, _ []string) error {
 	// Re-fetch routes for each environment.
 	// On session expiry, re-authenticate once and retry.
 	sessionRefreshed := false
+	portalOK := false
 	updatedCount := 0
 	for envCode, env := range sub.Environments {
 		spinner, _ := pterm.DefaultSpinner.Start(fmt.Sprintf("Refreshing services for %s...", envCode))
@@ -63,6 +64,7 @@ func runConfigRefresh(_ *cobra.Command, _ []string) error {
 			continue
 		}
 		spinner.Success(fmt.Sprintf("%s: %d service(s)", envCode, len(services)))
+		portalOK = true
 
 		for _, svc := range services {
 			if !config.RelevantAspects[svc.Code] {
@@ -79,6 +81,9 @@ func runConfigRefresh(_ *cobra.Command, _ []string) error {
 		sub.Environments[envCode] = env
 	}
 
+	if portalOK {
+		keepPortalSession(client, project, subscription)
+	}
 	sub.LastUpdated = time.Now().UTC()
 	projCfg.Subscriptions[subscription] = sub
 	if err := config.SaveProject(project, *projCfg); err != nil {
@@ -87,6 +92,14 @@ func runConfigRefresh(_ *cobra.Command, _ []string) error {
 
 	pterm.Success.Printf("Refreshed %s/%s — updated routes for %d aspect(s)\n", project, subscription, updatedCount)
 	return nil
+}
+
+// keepPortalSession saves the session again after a successful portal call: it renews the sliding expiry
+// and keeps cookies the portal has renewed.
+func keepPortalSession(client *portal.PortalClient, project, subscription string) {
+	if err := portal.SaveSession(client, project, subscription); err != nil {
+		pterm.Warning.Printf("Could not save session cache: %v\n", err)
+	}
 }
 
 // refreshDoAuth loads SAP credentials from the vault and runs SAML authentication.
@@ -113,9 +126,16 @@ func portalSession(project, subscription, subscriptionID string) (*portal.Portal
 	return client, nil
 }
 
+// portalLoginDisabled is set by hac mcp: there is no terminal for the OTP, the user logs in separately.
+var portalLoginDisabled bool
+
 // portalRelogin runs the SAML login on client (e.g. after portal.ErrSessionExpired) and caches the new session.
 func portalRelogin(client *portal.PortalClient, project, subscription, subscriptionID string) error {
 	portal.DeleteSession(project, subscription) //nolint:errcheck
+	if portalLoginDisabled {
+		return fmt.Errorf("no valid portal session for %s/%s: run 'hac auth login -p %s -s %s' in a terminal "+
+			"(it asks for the OTP), then retry", project, subscription, project, subscription)
+	}
 	if err := refreshDoAuth(client, project, subscription, subscriptionID); err != nil {
 		return err
 	}
@@ -126,7 +146,7 @@ func portalRelogin(client *portal.PortalClient, project, subscription, subscript
 }
 
 func refreshDoAuth(client *portal.PortalClient, project, subscription, subscriptionID string) error {
-	masterPwd, err := ui.PromptPassword("Vault master password")
+	masterPwd, err := vaultMasterPassword()
 	if err != nil {
 		return err
 	}

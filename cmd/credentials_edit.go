@@ -48,7 +48,7 @@ func runCredsEdit(_ *cobra.Command, args []string) error {
 		return fmt.Errorf("project %q not found — run 'config setup' first", project)
 	}
 
-	masterPwd, err := ui.PromptPassword("Vault master password")
+	masterPwd, err := vaultMasterPassword()
 	if err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -51,14 +52,19 @@ func addWriteFlags(cmd *cobra.Command, o *HACRunOpts) {
 // Supports both direct and CCV2 project types. fn writes its data to out: stdout, where every line
 // starts with "[node] " when there are several targets, so saved output still shows its source.
 func runOnHAC(opts HACRunOpts, fn func(c *hac.Client, t hac.Target, out io.Writer) error) error {
+	return runOnHACTo(os.Stdout, opts, fn)
+}
+
+// runOnHACTo is runOnHAC writing to w instead of stdout (the MCP server returns the output to the agent).
+func runOnHACTo(w io.Writer, opts HACRunOpts, fn func(c *hac.Client, t hac.Target, out io.Writer) error) error {
 	targets, err := resolveHACTargets(opts)
 	if err != nil {
 		return err
 	}
 	return hac.ExecuteAll(targets, flagDebug, func(c *hac.Client, t hac.Target) error {
-		var out io.Writer = os.Stdout
+		out := w
 		if len(targets) > 1 {
-			out = &prefixWriter{w: os.Stdout, prefix: []byte("[" + targetLabel(t) + "] ")}
+			out = &prefixWriter{w: w, prefix: []byte("[" + targetLabel(t) + "] ")}
 		}
 		return fn(c, t, out)
 	})
@@ -262,8 +268,33 @@ func confirmProduction(project, subscription string, opts HACRunOpts, aspects []
 	return nil
 }
 
+// vaultMasterPassword returns the output of $HAC_VAULT_PASSWORD_CMD without the trailing newline, if set
+// (e.g. `security find-generic-password -s hac-vault -w`), else asks for the password.
+func vaultMasterPassword() (string, error) {
+	command := os.Getenv(envVaultPasswordCmd)
+	if command == "" {
+		pwd, err := ui.PromptPassword("Vault master password")
+		if err != nil {
+			return "", fmt.Errorf("%w (without a terminal set %s)", err, envVaultPasswordCmd)
+		}
+		return pwd, nil
+	}
+	// shortcut: runs through sh, so not on Windows; add cmd /c there if it is ever needed.
+	c := exec.Command("sh", "-c", command) //nolint:gosec // the user's own command from their environment
+	c.Stderr = os.Stderr                   // the command's own messages; stdout is the password
+	out, err := c.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s failed: %w", envVaultPasswordCmd, err)
+	}
+	pwd := strings.TrimRight(string(out), "\r\n")
+	if pwd == "" {
+		return "", fmt.Errorf("%s printed no password", envVaultPasswordCmd)
+	}
+	return pwd, nil
+}
+
 func loadVault() (*config.CredentialsStore, error) {
-	masterPwd, err := ui.PromptPassword("Vault master password")
+	masterPwd, err := vaultMasterPassword()
 	if err != nil {
 		return nil, err
 	}

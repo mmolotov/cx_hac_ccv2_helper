@@ -43,17 +43,23 @@ func runLogLevel(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	for _, p := range pairs {
-		upper := strings.ToUpper(p.value)
-		if !validLogLevels[upper] {
-			return fmt.Errorf("invalid log level %q for %q; valid levels: TRACE DEBUG INFO WARN ERROR FATAL OFF", p.value, p.key)
-		}
-		p.value = upper
+	if err := checkLogLevels(pairs); err != nil {
+		return err
 	}
 
 	return runOnHAC(logLevelOpts, func(client *hac.Client, _ hac.Target, _ io.Writer) error {
 		return execLogLevel(client, pairs)
 	})
+}
+
+// checkLogLevels rejects an unknown level (any case) before anything is sent to HAC.
+func checkLogLevels(pairs []configKV) error {
+	for _, p := range pairs {
+		if !validLogLevels[strings.ToUpper(p.value)] {
+			return fmt.Errorf("invalid log level %q for %q; valid levels: TRACE DEBUG INFO WARN ERROR FATAL OFF", p.value, p.key)
+		}
+	}
+	return nil
 }
 
 func execLogLevel(client *hac.Client, pairs []configKV) error {

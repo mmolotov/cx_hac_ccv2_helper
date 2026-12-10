@@ -39,7 +39,7 @@ func init() {
 }
 
 func runCredsSAPPassword(_ *cobra.Command, _ []string) error {
-	masterPwd, err := ui.PromptPassword("Vault master password")
+	masterPwd, err := vaultMasterPassword()
 	if err != nil {
 		return err
 	}

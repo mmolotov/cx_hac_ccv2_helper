@@ -20,6 +20,7 @@ runs vet, `go test -race` and golangci-lint on push/PR.
 - **Secrets:** config lives in `~/.config/hac/` (or `HAC_HELPER_CONFIG_DIR`). A legacy `./.config/`
   in the working directory is still used if present. It holds `credentials.enc` and `sessions/*.json`
   (live portal cookies). Never read, print or copy these; access is denied in `.claude/settings.json`.
+  `HAC_VAULT_PASSWORD_CMD` (a shell command printing the master password) replaces the vault prompt.
 - **State-changing commands:** `groovy --commit`, `prop set`, `loglevel`, `cache clear`, `auth`,
   `config setup/refresh/remove` hit real environments or delete local data — ask before running. Environments `p*` are production:
   the state-changing ones prompt for confirmation there, which fails without a TTY — add `--yes` only after
@@ -42,8 +43,9 @@ cmd/
                         defaultEnvironment="d1", defaultAspect="backoffice", defaultHACPath="/hac",
                         allTargets="all"), env var names, envOr()
   run_hac.go          — Shared HAC target resolution:
-                          HACRunOpts struct, addHACFlags(), addWriteFlags(), runOnHAC(), newHACClient(),
-                          resolveHACTargets(), aspectsForNode(), confirmProduction(), loadVault(), warnIfStale()
+                          HACRunOpts struct, addHACFlags(), addWriteFlags(), runOnHAC()/runOnHACTo(w),
+                          newHACClient(), resolveHACTargets(), aspectsForNode(), confirmProduction(),
+                          vaultMasterPassword() ($HAC_VAULT_PASSWORD_CMD or prompt), loadVault(), warnIfStale()
   completion.go       — shell completion of -p/-s/-e/-a values from project YAML
   auth.go             — auth login/logout
   config.go           — configCmd root (setup of hac itself — not SAP properties)
@@ -72,6 +74,10 @@ cmd/
                           buildCronJobsCondition(); wraps FlexSearch
   uptime.go           — uptime [-f datetime|timestamp]; Groovy: getRuntimeMXBean().getStartTime();
                           formatDuration()
+  mcp.go              — hac mcp: stdio MCP server (go-sdk) for one -p/-s; tools flexsearch, groovy, prop_get,
+                        uptime, prop_set, loglevel, deployed; mcpConfirm() asks via elicitation (multi round-trip input
+                        request) before any p* HAC call, groovy commit, prop_set, loglevel; fails closed.
+                        Sets portalLoginDisabled: no OTP without a terminal, the error says to run auth login
   escape.go           — escapeSQLString, groovyQuote, validateTypeCode, validateLocale
 
 internal/
@@ -97,10 +103,12 @@ internal/
     api.go            — v1: GetEnvironments, GetEnvironment, GetServices; v2 (management API schema on the
                         portal session): GetDeployments, GetBuild → BuildInfo{CommerceVersion(), Revision()};
                         ErrSessionExpired
-    session.go        — SessionCache load/save at <configDir>/sessions/{project}_{subscription}.json
+    session.go        — SessionCache load/save at <configDir>/sessions/{project}_{subscription}.json;
+                        sliding 15 min expiry (portal ends sessions after ~15-20 min), renewed by keepPortalSession() after each successful portal call
   ui/
     prompt.go         — PromptPassword, PromptOTP, PromptText, PromptTextDefault,
                         PromptConfirm, PromptSelect
+    tty_*.go          — attachTTY; DetachStdio (hac mcp: protocol on dup'ed fds, fd 0 → /dev/null, fd 1 → stderr)
 ```
 
 ### Key Pattern: Multi-Target HAC Execution
@@ -206,6 +214,7 @@ Every HAC command also takes `-e` (`$HAC_ENVIRONMENT` or d1), `-a` (repeatable; 
 | `cache clear` | all | — | Clears region cache on all targeted nodes |
 | `uptime` | all | `-f datetime\|timestamp` | Groovy: `getRuntimeMXBean().getStartTime()` |
 | `deployed` | — | `-e`(repeatable, `all`), `-f`/`-o`/`--sep` | Portal, not HAC: commerce version, build, branch, revision |
+| `mcp` | — | — | stdio MCP server; needs `HAC_VAULT_PASSWORD_CMD`; p*, groovy commit, prop_set, loglevel confirmed via elicitation |
 | `credentials edit <project>` | — | `-s`, `-e` | Menu for subscription unless `-s`/`$HAC_SUBSCRIPTION` given; offers HAC login check |
 | `credentials sap-password` | — | `--no-verify` | New S-user password into every subscription using it; verified by a portal login |
 

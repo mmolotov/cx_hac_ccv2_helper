@@ -1,0 +1,133 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// mcpSession connects a client on protocol version (empty = latest) to the hac MCP server in memory;
+// elicit nil = a client without elicitation.
+func mcpSession(t *testing.T, version string, elicit func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error)) *mcp.ClientSession {
+	t.Helper()
+	ctx := context.Background()
+	st, ct := mcp.NewInMemoryTransports()
+	if _, err := newMCPServer().Connect(ctx, st, nil); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, &mcp.ClientOptions{ElicitationHandler: elicit}).
+		Connect(ctx, ct, &mcp.ClientSessionOptions{ProtocolVersion: version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return cs
+}
+
+// callText returns the tool's text and whether it failed; a protocol error counts as a failure too.
+func callText(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any) (string, bool) {
+	t.Helper()
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	if err != nil {
+		return err.Error(), true
+	}
+	return res.Content[0].(*mcp.TextContent).Text, res.IsError
+}
+
+func TestMCPToolsListed(t *testing.T) {
+	res, err := mcpSession(t, "", nil).ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
+		// the embedded target fields (deployed: environments) must be part of every schema
+		schema, _ := json.Marshal(tool.InputSchema)
+		if !strings.Contains(string(schema), `"environment`) {
+			t.Errorf("%s: no environment in input schema", tool.Name)
+		}
+	}
+	if got := strings.Join(names, ","); got != "deployed,flexsearch,groovy,loglevel,prop_get,prop_set,uptime" {
+		t.Errorf("tools = %s", got)
+	}
+}
+
+// Production and commit calls stop at the confirmation, before config, vault or network are touched,
+// on the current protocol (multi round-trip) and on an older one (legacy elicitation).
+func TestMCPConfirmation(t *testing.T) {
+	t.Setenv("HAC_HELPER_CONFIG_DIR", t.TempDir()) // no projects: a confirmed call stops at "not found"
+	answer := func(action string) func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		return func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			return &mcp.ElicitResult{Action: action}, nil
+		}
+	}
+	decline := answer("decline")
+	cases := []struct {
+		name   string
+		elicit func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error)
+		tool   string
+		args   map[string]any
+		want   string
+	}{
+		{"prod read, no elicitation", nil, "flexsearch", map[string]any{"environment": "p1", "query": "SELECT {PK} FROM {Product}"}, "elicitation"},
+		{"prod read, declined", decline, "uptime", map[string]any{"environment": "p1"}, "did not confirm"},
+		{"commit, declined", decline, "groovy", map[string]any{"environment": "d1", "script": "1", "commit": true}, "did not confirm"},
+		{"prop_set on d1, declined", decline, "prop_set", map[string]any{"properties": map[string]any{"a": "1"}}, "did not confirm"},
+		{"loglevel, bad level", decline, "loglevel", map[string]any{"loggers": map[string]any{"x": "LOUD"}}, "invalid log level"},
+		{"loglevel, accepted", answer("accept"), "loglevel", map[string]any{"loggers": map[string]any{"x": "debug"}}, "not found"},
+		{"prod read, accepted", answer("accept"), "prop_get", map[string]any{"environment": "p1", "keys": []string{"a"}}, "not found"},
+	}
+	for _, version := range []string{"", "2025-06-18"} {
+		for _, tc := range cases {
+			t.Run(version+" "+tc.name, func(t *testing.T) {
+				text, isErr := callText(t, mcpSession(t, version, tc.elicit), tc.tool, tc.args)
+				if !isErr || !strings.Contains(text, tc.want) {
+					t.Errorf("got isError=%v %q, want error containing %q", isErr, text, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestVaultMasterPasswordCmd(t *testing.T) {
+	t.Setenv(envVaultPasswordCmd, `printf 'se cret\n'`)
+	if got, err := vaultMasterPassword(); err != nil || got != "se cret" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	for _, c := range []string{"exit 3", "true"} { // failing command, no output
+		t.Setenv(envVaultPasswordCmd, c)
+		if _, err := vaultMasterPassword(); err == nil {
+			t.Errorf("%q: want error", c)
+		}
+	}
+}
+
+// Under hac mcp a missing or rejected portal session ends in a hint to log in on a terminal, without a login
+// attempt, and the stale session file is gone so that 'hac auth login' really logs in.
+func TestPortalReloginDisabled(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HAC_HELPER_CONFIG_DIR", dir)
+	sess := filepath.Join(dir, "sessions", "proj_t1.json")
+	if err := os.MkdirAll(filepath.Dir(sess), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sess, []byte(`{"cookies":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	portalLoginDisabled = true
+	t.Cleanup(func() { portalLoginDisabled = false })
+
+	err := portalRelogin(nil, "proj", "t1", "sub-id") // nil client: a login attempt would panic
+	if err == nil || !strings.Contains(err.Error(), "hac auth login -p proj -s t1") {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(sess); !os.IsNotExist(err) {
+		t.Errorf("session file still there: %v", err)
+	}
+}

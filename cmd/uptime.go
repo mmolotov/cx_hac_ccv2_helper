@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -41,11 +42,11 @@ func runUptime(_ *cobra.Command, _ []string) error {
 	}
 	// uptime labels every line itself, even for one node: which node it is matters here.
 	return runOnHAC(uptimeOpts, func(client *hac.Client, target hac.Target, _ io.Writer) error {
-		return execUptime(client, target, uptimeFormat)
+		return execUptime(client, os.Stdout, target, uptimeFormat)
 	})
 }
 
-func execUptime(client *hac.Client, target hac.Target, format string) error {
+func execUptime(client *hac.Client, w io.Writer, target hac.Target, format string) error {
 	result, err := client.ExecuteScript(hac.ScriptRequest{Script: uptimeScript})
 	if err != nil {
 		return err
@@ -66,9 +67,9 @@ func execUptime(client *hac.Client, target hac.Target, format string) error {
 
 	switch format {
 	case "timestamp":
-		fmt.Printf("[%s] started=%d  uptime=%s\n", targetLabel(target), ms, formatDuration(uptime))
+		fmt.Fprintf(w, "[%s] started=%d  uptime=%s\n", targetLabel(target), ms, formatDuration(uptime))
 	default:
-		fmt.Printf("[%s] started=%s  uptime=%s\n", targetLabel(target), startTime.Format(time.RFC3339), formatDuration(uptime))
+		fmt.Fprintf(w, "[%s] started=%s  uptime=%s\n", targetLabel(target), startTime.Format(time.RFC3339), formatDuration(uptime))
 	}
 	return nil
 }

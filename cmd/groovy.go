@@ -58,7 +58,7 @@ func runGroovy(_ *cobra.Command, args []string) error {
 	groovyOpts.Writes = groovyCommit // rollback mode needs no production confirmation
 	groovyOpts.OneNode = !groovyAllNodes
 	return runOnHAC(groovyOpts, func(client *hac.Client, _ hac.Target, out io.Writer) error {
-		return executeScripts(client, out, scripts)
+		return executeScripts(client, out, scripts, groovyCommit)
 	})
 }
 
@@ -69,7 +69,7 @@ type namedScript struct {
 }
 
 // executeScripts runs all scripts sequentially on a single authenticated client.
-func executeScripts(client *hac.Client, out io.Writer, scripts []namedScript) error {
+func executeScripts(client *hac.Client, out io.Writer, scripts []namedScript, commit bool) error {
 	multiScript := len(scripts) > 1
 	var failed []string
 
@@ -80,7 +80,7 @@ func executeScripts(client *hac.Client, out io.Writer, scripts []namedScript) er
 		spinner, _ := pterm.DefaultSpinner.Start(fmt.Sprintf("Executing %s...", s.name))
 		result, err := client.ExecuteScript(hac.ScriptRequest{
 			Script: s.script,
-			Commit: groovyCommit,
+			Commit: commit,
 		})
 		if err != nil {
 			spinner.Fail(fmt.Sprintf("Request failed: %v", err))

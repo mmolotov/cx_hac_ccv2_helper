@@ -14,7 +14,10 @@ import (
 )
 
 const (
-	sessionTTLSec  = 3600
+	// sessionTTL is a sliding idle limit: SaveSession after every successful use renews it, and a session
+	// the portal ends earlier comes back as ErrSessionExpired.
+	// The portal ends a session after ~15-20 min (observed): the cache gives up first, saving a doomed request.
+	sessionTTL     = 15 * time.Minute
 	sessionsSubDir = "sessions"
 )
 
@@ -90,7 +93,7 @@ func SaveSession(client *PortalClient, project, subscription string) error {
 
 	sess := SessionCache{
 		Cookies:   serializable,
-		ExpiresAt: time.Now().Add(sessionTTLSec * time.Second),
+		ExpiresAt: time.Now().Add(sessionTTL),
 	}
 
 	data, err := json.MarshalIndent(sess, "", "  ")

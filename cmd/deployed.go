@@ -53,32 +53,40 @@ func runDeployed(_ *cobra.Command, _ []string) error {
 	if err := deployedOut.resolve(); err != nil {
 		return err
 	}
+	result, err := deployedResult(deployedEnvs)
+	if err != nil {
+		return err
+	}
+	return deployedOut.write(result)
+}
+
+// deployedResult returns one row per environment of envs ("all" = every one) with what is deployed there.
+func deployedResult(envs []string) (*hac.QueryResult, error) {
 	project, subscription := flagProject, flagSubscription
 	projCfg, err := loadProject(project)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if projCfg.Type == "direct" {
-		return fmt.Errorf("project %q is a direct project — it has no Cloud Portal deployments", project)
+		return nil, fmt.Errorf("project %q is a direct project — it has no Cloud Portal deployments", project)
 	}
 	sub, err := subscriptionOf(projCfg, project, subscription)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	envs := deployedEnvs
 	if slices.Contains(envs, allTargets) {
 		envs = slices.Sorted(maps.Keys(sub.Environments))
 	}
 	for _, e := range envs {
 		if _, ok := sub.Environments[e]; !ok {
-			return fmt.Errorf("environment %q not found in subscription %q (available: %s)",
+			return nil, fmt.Errorf("environment %q not found in subscription %q (available: %s)",
 				e, subscription, strings.Join(slices.Sorted(maps.Keys(sub.Environments)), ", "))
 		}
 	}
 
 	client, err := portalSession(project, subscription, sub.SubscriptionID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	result := &hac.QueryResult{Headers: []string{"env", "build", "name", "commerce", "branch", "revision", "deployed", "by"}}
@@ -91,20 +99,21 @@ func runDeployed(_ *cobra.Command, _ []string) error {
 			spinner.Warning("Portal session expired, re-authenticating...")
 			relogged = true
 			if err := portalRelogin(client, project, subscription, sub.SubscriptionID); err != nil {
-				return err
+				return nil, err
 			}
 			row, err = deployedRow(client, sub.SubscriptionID, env, builds)
 		}
 		if err != nil {
 			spinner.Fail(env)
-			return fmt.Errorf("%s: %w (run with --debug to see the portal response)", env, err)
+			return nil, fmt.Errorf("%s: %w (run with --debug to see the portal response)", env, err)
 		}
 		spinner.Success(env)
 		if row != nil {
 			result.Results = append(result.Results, row)
 		}
 	}
-	return deployedOut.write(result)
+	keepPortalSession(client, project, subscription)
+	return result, nil
 }
 
 // deployedRow returns the result row for env, or nil (with a warning) when nothing is deployed there.

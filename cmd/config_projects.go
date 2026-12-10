@@ -134,7 +134,7 @@ func runConfigRemove(_ *cobra.Command, args []string) error {
 	}
 
 	// Vault first: a wrong master password stops the removal before any file is touched.
-	masterPwd, err := ui.PromptPassword("Vault master password")
+	masterPwd, err := vaultMasterPassword()
 	if err != nil {
 		return err
 	}

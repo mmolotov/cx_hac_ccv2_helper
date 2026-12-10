@@ -45,7 +45,7 @@ func runConfigSetup(_ *cobra.Command, _ []string) error {
 
 // setupDirect configures a direct project (no CCV2 portal): just a HAC URL + credentials.
 func setupDirect(projectName string) error {
-	masterPwd, err := ui.PromptPassword("Vault master password")
+	masterPwd, err := vaultMasterPassword()
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func setupCCV2(projectName string) error {
 		return err
 	}
 
-	masterPwd, err := ui.PromptPassword("Vault master password (to store creadationals locally in the encrypted file)")
+	masterPwd, err := vaultMasterPassword()
 	if err != nil {
 		return err
 	}
