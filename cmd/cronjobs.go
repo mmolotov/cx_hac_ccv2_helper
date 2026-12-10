@@ -9,15 +9,13 @@ import (
 )
 
 var (
-	cronJobsEnvironment string
-	cronJobsAspect      string
-	cronJobsHACPath     string
-	cronJobsCronJob     string
-	cronJobsJob         string
-	cronJobsBean        string
-	cronJobsLike        bool
-	cronJobsMaxCount    int
-	cronJobsFormat      string
+	cronJobsOpts     HACRunOpts
+	cronJobsCronJob  string
+	cronJobsJob      string
+	cronJobsBean     string
+	cronJobsLike     bool
+	cronJobsMaxCount int
+	cronJobsOut      queryOutput
 )
 
 const cronJobsQueryTemplate = `SELECT {j.code} as job, {cj.code} as cron_job, {cj.pk} as pk, {status.code} as status,` +
@@ -42,16 +40,14 @@ var cronJobsCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(cronJobsCmd)
+	addHACFlags(cronJobsCmd, &cronJobsOpts, defaultAspect)
 	f := cronJobsCmd.Flags()
-	f.StringVarP(&cronJobsEnvironment, "environment", "e", defaultEnvironment, "environment code")
-	f.StringVar(&cronJobsAspect, "aspect", defaultAspect, "aspect to target")
-	f.StringVar(&cronJobsHACPath, "hac-path", defaultHACPath, "path to HAC within the aspect URL")
 	f.StringVarP(&cronJobsCronJob, "cronjob", "c", "", "filter by CronJob code")
 	f.StringVarP(&cronJobsJob, "job", "j", "", "filter by Job code")
 	f.StringVarP(&cronJobsBean, "bean", "b", "", "filter by ServiceLayerJob spring bean ID")
 	f.BoolVar(&cronJobsLike, "like", false, "use LIKE instead of exact match")
-	f.IntVar(&cronJobsMaxCount, "max-count", 200, "maximum number of results")
-	f.StringVarP(&cronJobsFormat, "format", "f", "table", "output format: table or csv")
+	f.IntVarP(&cronJobsMaxCount, "max-count", "n", 200, "maximum number of results")
+	addOutputFlags(cronJobsCmd, &cronJobsOut)
 }
 
 func buildCronJobsCondition(field, value string, like bool) string {
@@ -63,6 +59,9 @@ func buildCronJobsCondition(field, value string, like bool) string {
 }
 
 func runCronJobs(_ *cobra.Command, _ []string) error {
+	if err := cronJobsOut.resolve(); err != nil {
+		return err
+	}
 	var field, value string
 	switch {
 	case cronJobsCronJob != "":
@@ -77,12 +76,7 @@ func runCronJobs(_ *cobra.Command, _ []string) error {
 
 	query := fmt.Sprintf(cronJobsQueryTemplate, buildCronJobsCondition(field, value, cronJobsLike))
 
-	project, subscription, err := resolveProjectSub(defaultSubscription)
-	if err != nil {
-		return err
-	}
-
-	client, err := newHACClient(project, subscription, cronJobsEnvironment, cronJobsAspect, cronJobsHACPath)
+	client, err := newHACClient(cronJobsOpts)
 	if err != nil {
 		return err
 	}
@@ -95,5 +89,9 @@ func runCronJobs(_ *cobra.Command, _ []string) error {
 	}
 	spinner.Success(fmt.Sprintf("%d row(s) returned", result.ResultCount))
 
-	return printQueryResults(result, cronJobsFormat)
+	if err := cronJobsOut.write(result); err != nil {
+		return err
+	}
+	warnIfTruncated(result, cronJobsMaxCount)
+	return nil
 }

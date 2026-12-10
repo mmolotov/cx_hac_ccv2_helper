@@ -21,11 +21,15 @@ var (
 // rootCmd is the base command.
 var rootCmd = &cobra.Command{
 	Use:   "hac",
-	Short: "CCV2 HAC helper — SAML auth and environment management",
-	Long: `hac authenticates against the SAP Commerce Cloud portal
-using SAML 2.0 SSO and provides CLI access to environment management APIs.`,
-	Version: version,
-	PersistentPreRun: func(_ *cobra.Command, _ []string) {
+	Short: "CLI for SAP Commerce HAC (local or CCV2 via portal SSO)",
+	Long: `hac runs FlexibleSearch, Groovy and admin actions against SAP Commerce HAC,
+for local/direct installs or CCV2 environments discovered through the Cloud Portal.
+
+Set HAC_PROJECT, HAC_SUBSCRIPTION and HAC_ENVIRONMENT to avoid repeating -p, -s and -e.`,
+	Version:       version,
+	SilenceErrors: true, // Execute prints the error once
+	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+		cmd.SilenceUsage = true // flags and args are valid by now: runtime errors need no usage dump
 		if config.IsLegacyConfigDir() {
 			home, _ := os.UserHomeDir()
 			pterm.Warning.WithWriter(os.Stderr).Printfln("Using legacy config dir ./%s (contains credentials and session cookies). "+
@@ -37,6 +41,8 @@ using SAML 2.0 SSO and provides CLI access to environment management APIs.`,
 
 // Execute is the entry point called from main.go.
 func Execute() {
+	// stdout carries only data (query results, script output); messages and spinners go to stderr.
+	pterm.SetDefaultOutput(os.Stderr)
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -44,7 +50,10 @@ func Execute() {
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVarP(&flagProject, "project", "p", defaultProject, "project name (as in config.yaml)")
-	rootCmd.PersistentFlags().StringVarP(&flagSubscription, "subscription", "s", "", "subscription key (as in config.yaml)")
-	rootCmd.PersistentFlags().BoolVar(&flagDebug, "debug", false, "dump HTTP responses from SAML flow to stderr")
+	pf := rootCmd.PersistentFlags()
+	pf.StringVarP(&flagProject, "project", "p", envOr(envProject, defaultProject), "project name (env "+envProject+")")
+	pf.StringVarP(&flagSubscription, "subscription", "s", envOr(envSubscription, defaultSubscription), "subscription alias (env "+envSubscription+")")
+	pf.BoolVar(&flagDebug, "debug", false, "dump HTTP traffic (portal and HAC) to stderr")
+	_ = rootCmd.RegisterFlagCompletionFunc("project", completeProjects)
+	_ = rootCmd.RegisterFlagCompletionFunc("subscription", completeSubscriptions)
 }

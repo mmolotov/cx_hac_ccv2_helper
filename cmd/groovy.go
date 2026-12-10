@@ -14,12 +14,9 @@ import (
 )
 
 var (
-	groovyEnvironment string
-	groovyAspects     []string
-	groovyAllAspects  bool
-	groovyCommit      bool
-	groovyNode        string
-	groovyHACPath     string
+	groovyOpts     HACRunOpts
+	groovyCommit   bool
+	groovyAllNodes bool
 )
 
 var groovyCmd = &cobra.Command{
@@ -31,44 +28,37 @@ The argument can be:
   - a path to a .groovy file
   - a path to a directory (all .groovy files executed in alphabetical order)
   - an inline script string
-  - omitted: read from stdin`,
+  - omitted: read from stdin
+
+Runs once, on one node of the backoffice aspect. -a all runs it on one node of every aspect,
+--all-nodes on every replica (each run is separate: a --commit script commits once per node).
+With --commit on a production (p*) environment it asks for confirmation (skip with --yes).`,
+	Example: `  hac groovy 'println spring.getBean("flexibleSearchService")'
+  hac groovy fix.groovy -e s1 --commit
+  hac groovy ./scripts/ -a all
+  hac groovy 'println InetAddress.localHost.hostName' --all-nodes`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: runGroovy,
 }
 
 func init() {
 	rootCmd.AddCommand(groovyCmd)
+	addHACFlags(groovyCmd, &groovyOpts, defaultAspect)
+	addWriteFlags(groovyCmd, &groovyOpts)
 	f := groovyCmd.Flags()
-	f.StringVarP(&groovyEnvironment, "environment", "e", defaultEnvironment, "environment code")
-	f.StringSliceVarP(&groovyAspects, "aspect", "a", []string{defaultAspect}, "aspect(s): api, backoffice, processing, storefront (or full CCV2 code)")
-	f.BoolVar(&groovyAllAspects, "all-aspects", false, "execute on all configured aspects")
 	f.BoolVar(&groovyCommit, "commit", false, "commit mode (default: false = rollback)")
-	f.StringVar(&groovyNode, "node", "", "target a specific cluster node by replica name (sets ROUTE cookie)")
-	f.StringVar(&groovyHACPath, "hac-path", defaultHACPath, "path to HAC within the aspect URL")
+	f.BoolVar(&groovyAllNodes, "all-nodes", false, "run on every replica of the aspect(s), not just one node")
 }
 
 func runGroovy(_ *cobra.Command, args []string) error {
-	if flagProject == "" {
-		return fmt.Errorf("--project flag is required")
-	}
 	scripts, err := resolveScripts(args)
 	if err != nil {
 		return err
 	}
-	project, subscription, err := resolveProjectSub(defaultSubscription)
-	if err != nil {
-		return err
-	}
-	return runOnHAC(HACRunOpts{
-		Project:      project,
-		Subscription: subscription,
-		Environment:  groovyEnvironment,
-		Aspects:      groovyAspects,
-		AllAspects:   groovyAllAspects,
-		HACPath:      groovyHACPath,
-		Node:         groovyNode,
-	}, func(client *hac.Client, _ hac.Target) error {
-		return executeScripts(client, scripts)
+	groovyOpts.Writes = groovyCommit // rollback mode needs no production confirmation
+	groovyOpts.OneNode = !groovyAllNodes
+	return runOnHAC(groovyOpts, func(client *hac.Client, _ hac.Target, out io.Writer) error {
+		return executeScripts(client, out, scripts)
 	})
 }
 
@@ -79,7 +69,7 @@ type namedScript struct {
 }
 
 // executeScripts runs all scripts sequentially on a single authenticated client.
-func executeScripts(client *hac.Client, scripts []namedScript) error {
+func executeScripts(client *hac.Client, out io.Writer, scripts []namedScript) error {
 	multiScript := len(scripts) > 1
 	var failed []string
 
@@ -105,7 +95,7 @@ func executeScripts(client *hac.Client, scripts []namedScript) error {
 		} else {
 			spinner.Success("Done")
 		}
-		if err := printScriptResult(result); err != nil {
+		if err := printScriptResult(out, result); err != nil {
 			if multiScript {
 				failed = append(failed, s.name)
 			} else {
@@ -120,12 +110,12 @@ func executeScripts(client *hac.Client, scripts []namedScript) error {
 	return nil
 }
 
-func printScriptResult(result *hac.ScriptResult) error {
+func printScriptResult(out io.Writer, result *hac.ScriptResult) error {
 	if result.OutputText != "" {
-		fmt.Println(strings.TrimRight(result.OutputText, "\n"))
+		fmt.Fprintln(out, strings.TrimRight(result.OutputText, "\n"))
 	}
 	if result.ExecutionResult != "" && result.ExecutionResult != "null" {
-		pterm.Info.Printf("Result: %s\n", result.ExecutionResult)
+		fmt.Fprintf(out, "Result: %s\n", result.ExecutionResult) // stdout: it is data, not a log line
 	}
 	if result.HasError() {
 		msg := strings.SplitN(result.StacktraceText, "\n", 2)[0]

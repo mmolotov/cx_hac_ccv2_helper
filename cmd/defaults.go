@@ -1,5 +1,7 @@
 package cmd
 
+import "os"
+
 // Default values shared across commands as flag defaults.
 const (
 	defaultProject      = "local"
@@ -7,4 +9,20 @@ const (
 	defaultEnvironment  = "d1"
 	defaultAspect       = "backoffice"
 	defaultHACPath      = "/hac"
+	allTargets          = "all" // -a / -e value: every configured aspect / environment
 )
+
+// Environment variables that override the built-in defaults of -p, -s and -e.
+const (
+	envProject      = "HAC_PROJECT"
+	envSubscription = "HAC_SUBSCRIPTION"
+	envEnvironment  = "HAC_ENVIRONMENT"
+)
+
+// envOr returns the value of the environment variable key, or def when it is unset or empty.
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}

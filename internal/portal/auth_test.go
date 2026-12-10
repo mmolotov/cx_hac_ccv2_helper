@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
@@ -343,5 +344,19 @@ func TestDetect2FA(t *testing.T) {
 	tfaToken, exists := doc.Find("input[name='tfaToken']").Attr("value")
 	if !exists || tfaToken != "my-token" {
 		t.Errorf("tfaToken: got %q, want %q", tfaToken, "my-token")
+	}
+}
+
+// After the password step IAS shows the 2FA form; anything else (the login page again, an
+// "expired password" page) means the password was not accepted.
+func TestHandleACSLoginRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<form action="/saml2/idp/sso"><input name="j_username"><input name="j_password" type="password"></form>`)
+	}))
+	defer srv.Close()
+	c := newTestPortalClient(srv.Client(), newJar(t))
+	if err := c.handleACS(srv.URL, map[string]string{}, srv.URL, ""); !errors.Is(err, ErrLoginRejected) {
+		t.Errorf("err = %v, want ErrLoginRejected", err)
 	}
 }

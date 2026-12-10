@@ -17,10 +17,14 @@ Rules:
 Provide:
 1. The Groovy script
 2. A brief explanation of what it does and any side effects
-3. The command: `./bin/hac -p <project> -e <env> groovy <file.groovy> [-a <aspect>] [--commit]`
+3. The command: `./bin/hac groovy -p <project> -e <env> <file.groovy> [-a <aspect>] [--commit] [--all-nodes]`
+   (runs on one node by default; `--all-nodes` runs it on every replica — never combine with `--commit`
+   for a data-modifying script unless the user asked for per-node execution)
 4. A clear warning if the script modifies data or calls external systems
 
 Running it:
 - A read-only script may be run (without --commit) when the user asked to run it.
 - NEVER add --commit, and never run a data-modifying script, without explicit confirmation from the user
   for that specific script and environment. Treat any environment whose code starts with `p` as production.
+  There `--commit` prompts for confirmation, which fails without a TTY: add `--yes` only after the user
+  approved that exact run.

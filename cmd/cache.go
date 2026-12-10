@@ -2,17 +2,14 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/hac"
 	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
 )
 
-var (
-	cacheClearEnv        string
-	cacheClearAspects    []string
-	cacheClearAllAspects bool
-)
+var cacheClearOpts HACRunOpts
 
 var cacheCmd = &cobra.Command{
 	Use:   "cache",
@@ -29,25 +26,12 @@ var cacheClearCmd = &cobra.Command{
 func init() {
 	rootCmd.AddCommand(cacheCmd)
 	cacheCmd.AddCommand(cacheClearCmd)
-	f := cacheClearCmd.Flags()
-	f.StringVarP(&cacheClearEnv, "environment", "e", defaultEnvironment, "environment code")
-	f.StringSliceVarP(&cacheClearAspects, "aspect", "a", nil, "aspect(s) to target (default: all)")
-	f.BoolVar(&cacheClearAllAspects, "all-aspects", false, "target all configured aspects")
+	addHACFlags(cacheClearCmd, &cacheClearOpts, allTargets)
+	addWriteFlags(cacheClearCmd, &cacheClearOpts)
 }
 
 func runCacheClear(_ *cobra.Command, _ []string) error {
-	project, subscription, err := resolveProjectSub(defaultSubscription)
-	if err != nil {
-		return err
-	}
-	return runOnHAC(HACRunOpts{
-		Project:      project,
-		Subscription: subscription,
-		Environment:  cacheClearEnv,
-		Aspects:      cacheClearAspects,
-		AllAspects:   cacheClearAllAspects,
-		HACPath:      defaultHACPath,
-	}, func(client *hac.Client, target hac.Target) error {
+	return runOnHAC(cacheClearOpts, func(client *hac.Client, target hac.Target, _ io.Writer) error {
 		spinner, _ := pterm.DefaultSpinner.Start(fmt.Sprintf("Clearing cache on %s...", target.Tag))
 		if err := client.ClearRegionCache(); err != nil {
 			spinner.Fail(fmt.Sprintf("Failed: %v", err))

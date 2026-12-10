@@ -145,6 +145,12 @@ func (c *Client) refreshCSRF() error {
 		return err
 	}
 
+	// Still being served the login form means the session was not established
+	// (e.g. wrong HAC path, so the POST missed the Spring Security filter).
+	if doc.Find("input[name='j_password']").Length() > 0 {
+		return fmt.Errorf("HAC authentication failed: login page returned after login (check HAC URL %s)", c.baseURL)
+	}
+
 	csrf, _ := doc.Find("meta[name='_csrf']").Attr("content")
 	if csrf == "" {
 		csrf, _ = doc.Find("input[name='_csrf']").Attr("value")

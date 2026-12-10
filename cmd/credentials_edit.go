@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -19,16 +20,17 @@ var credsEditCmd = &cobra.Command{
 	Short: "Edit SAP/HAC credentials of a project in the vault",
 	Long: `Interactively edit stored credentials and optionally verify the HAC login.
 
-direct projects: HAC username (project config) and HAC password (vault).
-ccv2 projects:   SAP login/password, default HAC login/password, or a per-environment
-                 HAC override. Use -s to pick the subscription and -e to jump straight
-                 to the HAC credentials of one environment.
+direct projects: HAC URL and username (project config) and HAC password (vault).
+ccv2 projects:   which S-user to log in as (passwords: 'credentials sap-password'), default
+                 HAC login/password, or a per-environment HAC override.
+                 -s picks the subscription, -e jumps to the HAC credentials of one environment.
 
 At password prompts, press Enter to keep the current password.`,
 	Example: `  hac credentials edit myproj
   hac credentials edit myproj -s t1 -e p1`,
-	Args: cobra.ExactArgs(1),
-	RunE: runCredsEdit,
+	Args:              cobra.ExactArgs(1),
+	ValidArgsFunction: completeProjects,
+	RunE:              runCredsEdit,
 }
 
 func init() {
@@ -65,6 +67,10 @@ func runCredsEdit(_ *cobra.Command, args []string) error {
 }
 
 func editDirectCreds(project string, projCfg *config.ProjectConfig, store *config.CredentialsStore, masterPwd string) error {
+	hacURL, err := ui.PromptTextDefault("HAC URL", projCfg.HACURL)
+	if err != nil {
+		return err
+	}
 	user, err := ui.PromptTextDefault("HAC username", projCfg.HACUser)
 	if err != nil {
 		return err
@@ -75,6 +81,7 @@ func editDirectCreds(project string, projCfg *config.ProjectConfig, store *confi
 		return err
 	}
 
+	projCfg.HACURL = strings.TrimSpace(hacURL)
 	projCfg.HACUser = strings.TrimSpace(user)
 	if err := config.SaveProject(project, *projCfg); err != nil {
 		return fmt.Errorf("saving project config: %w", err)
@@ -117,15 +124,24 @@ func editCCV2Creds(project string, projCfg *config.ProjectConfig, store *config.
 
 	switch {
 	case envCode == "" && !editDefault:
+		// Which S-user this subscription logs in as. A password belongs to the S-user, not the
+		// subscription: a known S-user keeps its stored one, changes go through 'sap-password'.
 		login, err := ui.PromptTextDefault("SAP login (s-user)", sc.SAPLogin)
 		if err != nil {
 			return err
 		}
-		pwd, err := promptKeepPassword("SAP password", sc.SAPPassword)
-		if err != nil {
+		login = strings.TrimSpace(login)
+		if strings.EqualFold(login, sc.SAPLogin) {
+			pterm.Info.Println("S-user unchanged. To change its password run 'hac credentials sap-password'.")
+			return nil
+		}
+		pwd, known := sapPasswordOf(store, login)
+		if known {
+			pterm.Info.Printf("Using the stored password of %s.\n", login)
+		} else if pwd, err = ui.PromptPassword(fmt.Sprintf("SAP password for %s", login)); err != nil {
 			return err
 		}
-		sc.SAPLogin, sc.SAPPassword = strings.TrimSpace(login), pwd
+		sc.SAPLogin, sc.SAPPassword = login, pwd
 	case editDefault:
 		login, err := ui.PromptTextDefault("Default HAC username", sc.DefaultHACLogin)
 		if err != nil {
@@ -161,7 +177,7 @@ func editCCV2Creds(project string, projCfg *config.ProjectConfig, store *config.
 	pterm.Success.Printf("Credentials for %s/%s updated.\n", project, subAlias)
 
 	if envCode == "" && !editDefault {
-		return nil // SAP creds are verified by the next 'auth login'
+		return nil // SAP creds are verified by the next portal login
 	}
 	return offerHACCheck(func() (hac.Target, error) {
 		checkEnv := envCode
@@ -226,7 +242,8 @@ func promptKeepPassword(label, current string) (string, error) {
 }
 
 func pickSubscription(project string, projCfg *config.ProjectConfig) (string, error) {
-	if flagSubscription != "" {
+	// -s always has a value (default t1); only an explicit choice skips the menu.
+	if rootCmd.PersistentFlags().Changed("subscription") || os.Getenv(envSubscription) != "" {
 		if _, ok := projCfg.Subscriptions[flagSubscription]; !ok {
 			return "", fmt.Errorf("subscription %q not found under project %q", flagSubscription, project)
 		}
@@ -262,7 +279,7 @@ func sortedEnvCodes(sub config.Subscription) []string {
 // pickCCV2CredsItem asks what to edit. It returns the env code for a per-env
 // HAC override, editDefault=true for the default HAC creds, or ("", false) for SAP creds.
 func pickCCV2CredsItem(sc config.SubCreds, sub config.Subscription) (envCode string, editDefault bool, err error) {
-	sapItem := fmt.Sprintf("SAP login/password (%s)", orNotSet(sc.SAPLogin))
+	sapItem := fmt.Sprintf("S-user of this subscription (%s)", orNotSet(sc.SAPLogin))
 	defItem := fmt.Sprintf("Default HAC login/password (%s)", orNotSet(sc.DefaultHACLogin))
 	items := []string{sapItem, defItem}
 	envByItem := map[string]string{}

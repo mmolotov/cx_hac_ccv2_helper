@@ -18,7 +18,8 @@ MIT License. See link:LICENSE[LICENSE] for details.
 * Encrypted credential vault (AES-256-GCM + Argon2id)
 * Session caching — skip re-auth for 1 hour
 * Multi-project / multi-subscription config (per-project YAML files)
-* Portal V1 API access: environments, services/aspects, replica routes
+* Portal API access: environments, services/aspects, replica routes, deployments and builds
+* `deployed` — what is deployed where: commerce version, build, branch/tag and commit per environment
 * Interactive `config setup` wizard — auto-downloads environments and aspects
 * `config refresh` — re-fetches aspects and routes from the portal, updates config in place
 * `flexsearch` — execute FlexibleSearch or direct SQL via HAC
@@ -75,7 +76,7 @@ exists it is still used (with a warning). Migrate with
 
 === Per-project config files
 
-Each project is stored in `.config/projects/{project}.yaml`. Generated automatically by `config setup` or `config refresh`, or create manually.
+Each project is stored in `~/.config/hac/projects/{project}.yaml`. Generated automatically by `config setup` or `config refresh`, or create manually.
 
 [source,yaml]
 ----
@@ -146,10 +147,24 @@ All commands accept the following global flags:
 |===
 |Flag |Default |Description
 
-|`-p, --project` |`local` |Project name (as in config YAML)
-|`-s, --subscription` | |Subscription alias
-|`--debug` |false |Dump HTTP responses to stderr
+|`-p, --project` |`local` or `$HAC_PROJECT` |Project name (file name in `projects/`)
+|`-s, --subscription` |`t1` or `$HAC_SUBSCRIPTION` |Subscription alias
+|`--debug` |false |Dump HTTP traffic (portal and HAC) to stderr
 |===
+
+=== Not repeating -p / -s / -e
+
+Set the defaults once per shell (or per directory with direnv); an explicit flag still wins:
+
+[source,bash]
+----
+export HAC_PROJECT=my-project HAC_SUBSCRIPTION=t1 HAC_ENVIRONMENT=s1
+hac count Product            # = hac count Product -p my-project -s t1 -e s1
+hac count Product -e p1      # override for one call
+----
+
+Shell completion suggests projects, subscriptions, environments and aspects from your config:
+`source <(hac completion zsh)` (also bash/fish/powershell).
 
 == Usage
 
@@ -159,9 +174,42 @@ All commands accept the following global flags:
 
 Interactive wizard. Authenticates against the portal, fetches all environments and service aspects (with replica routes), and saves the full configuration.
 
+The S-user is picked from those already in the vault (their stored password is used and checked by the
+portal login) or entered as a new one. A password that passes the login is saved for every subscription
+of that S-user.
+
 [source,bash]
 ----
 ./hac config setup
+----
+
+==== config list
+
+Every configured project: type, subscriptions, environments, when the config was last refreshed, and
+whether a portal session is cached. No vault password needed; `--creds` adds the stored S-user (direct
+projects: whether the HAC password is set) and asks for it.
+
+[source,bash]
+----
+./hac config list
+./hac config list --creds
+----
+
+----
+PROJECT    TYPE     SUBSCRIPTION   ENVIRONMENTS   UPDATED            SESSION
+local      direct   -              https://localhost:9002/hac   -     -
+my-shop    ccv2     t1             d1,p1,s1       2026-12-09 10:12   until 15:40
+----
+
+==== config remove
+
+Remove a project completely — its config file, its credentials in the vault and its cached portal
+sessions — after a confirmation. With `-s` only that subscription is removed.
+
+[source,bash]
+----
+./hac config remove old-shop
+./hac config remove my-shop -s t2
 ----
 
 ==== config refresh
@@ -170,7 +218,7 @@ Re-authenticates against the portal, re-fetches all environments and service asp
 
 [source,bash]
 ----
-./hac config refresh --project my-project --subscription t1
+./hac config refresh -p my-project -s t1
 ----
 
 A staleness warning is printed by HAC commands when `last_updated` is older than 24 hours:
@@ -181,7 +229,7 @@ A staleness warning is printed by HAC commands when `last_updated` is older than
 
 === Auth commands
 
-All `auth` subcommands require `--project` / `-p` and `--subscription` / `-s` flags.
+`auth login` / `auth logout` use `-p` / `-s` (same defaults and env variables as everywhere).
 
 ==== auth login
 
@@ -197,7 +245,10 @@ Authenticate against the CCV2 portal. Uses cached session if valid; otherwise ru
 1. Checks for a cached session (`~/.config/hac/sessions/`). If valid, exits immediately.
 2. Prompts for vault master password to load stored credentials.
 3. If credentials not in vault, prompts for SAP email and password interactively.
-4. Executes IAS OAuth2 SSO flow against `portal.commerce.ondemand.com`.
+4. Executes IAS OAuth2 SSO flow against `portal.commerce.ondemand.com`. If SAP does not accept the stored
+   password (it was rotated), asks once for the new one, retries, and on success saves it for every
+   subscription with that S-user — see `credentials sap-password`. The same applies to `config refresh`
+   and `deployed`.
 5. If 2FA (TOTP) is required, prompts for the one-time code.
 6. Saves the session cookie jar for 1 hour.
 
@@ -210,28 +261,72 @@ Remove the cached session for a project/subscription.
 ./hac auth logout -p my-project -s t1
 ----
 
-==== auth status
 
-Show authentication status for all configured projects and subscriptions.
+=== Portal commands
+
+==== deployed
+
+Show what is deployed on CCV2 environments, read from the Cloud Portal (uses the cached portal session;
+logs in like `auth login` when there is none).
 
 [source,bash]
 ----
-./hac auth status
+./hac deployed                 # environment from -e / $HAC_ENVIRONMENT, default d1
+./hac deployed -e s1 -e p1
+./hac deployed -e all -f json  # every environment of the subscription
 ----
 
 Example output:
 
 ----
-PROJECT       SUBSCRIPTION   LOGGED IN   EXPIRES AT
-my-project    t1             yes         2026-03-03T15:04:05Z
-my-project    t2             no          -
+env  build       name           commerce       branch         revision  deployed              by
+p1   20251203.2  release-25.12  2211-jdk21.20  release/25.12  733f845   2025-12-04T06:10:12Z  user@example.com
 ----
+
+Columns: `commerce` is the SAP Commerce version with its patch (build property `product.images.platform.components.commerce-suite.version`), `branch` is the Git
+branch, tag or commit the build was started from, `revision` the commit it was built from
+(build property `project.repository.revision`). A newer deployment that is still running or has failed is
+reported as a warning.
+
+*Flags:*
+
+|===
+|Flag |Default |Description
+
+|`-e, --environment` |`d1` or `$HAC_ENVIRONMENT` |Environment code(s), repeatable, or `all`
+|`-f, --format` |from `-o` extension, else `table` |`table`, `csv` or `json`
+|`-o, --output` | |Write the result to a file instead of stdout
+|`--sep` |`;` |CSV separator
+|===
 
 === HAC commands
 
 HAC commands connect directly to the HAC console of a specific environment aspect.
-`--project` defaults to `local`, `--subscription` to `t1`, `--environment` to `d1`.
-Multi-target commands (`loglevel`, `cache`, `uptime`, `groovy`, `config get/set`) default to *all aspects*; single-target commands (`flexsearch`, `enumcodes`, `count`, `cronjobs`) default to the `backoffice` aspect.
+All of them take the same target flags:
+
+|===
+|Flag |Default |Description
+
+|`-e, --environment` |`d1` or `$HAC_ENVIRONMENT` |Environment code
+|`-a, --aspect` |see below |`api`, `backoffice`, `processing`, `storefront`, `all`, or a full CCV2 code; repeatable
+|`--hac-path` |`/hac` |Path to HAC within the aspect URL
+|`--node` | |Pin to one cluster node by replica name (`ROUTE` cookie); its aspect is picked from the config routes, so `-a` is not needed
+|===
+
+Commands that act on every node (`prop get/set`, `loglevel`, `cache clear`, `uptime`) default to `-a all`.
+Query commands (`flexsearch`, `count`, `enumcodes`, `cronjobs`) and `groovy` default to `-a backoffice`;
+query commands take exactly one aspect. Per-node commands (`prop`, `loglevel`, `cache clear`, `uptime`) run on
+every replica of each aspect; `groovy` runs on one node per aspect unless `--all-nodes` is given.
+
+Replica names come from `config refresh`; shell completion suggests them for `--node`.
+
+With several targets (aspects or replicas), every line of data output (`groovy`, `prop get`) starts with
+the node, e.g. `[backoffice-7d9f8c-abcde] mail.smtp.server = …`, so saved output keeps its source.
+With one target (`--node`, or an aspect with one replica) the output is unprefixed.
+
+*Production guard.* State-changing commands — `prop set`, `loglevel`, `cache clear`, `groovy --commit` —
+ask for confirmation when the environment code starts with `p`. Pass `-y, --yes` to skip it
+(required in non-interactive runs such as scripts).
 
 ==== flexsearch
 
@@ -247,21 +342,32 @@ echo "SELECT {PK},{code} FROM {Product}" | ./hac flexsearch
 # Direct SQL
 ./hac flexsearch --sql "SELECT * FROM products WHERE p_code = 'mycode'"
 
-# CSV output
-./hac flexsearch "SELECT {PK} FROM {Product}" -f csv
+# Save to a file: only the data goes to stdout, prompts and progress go to the terminal (stderr)
+./hac flexsearch "SELECT {PK},{code} FROM {Product}" -f csv > products.csv
+./hac flexsearch "SELECT {PK},{code} FROM {Product}" -o products.csv -n 5000   # format from extension
+./hac flexsearch "SELECT {PK},{code} FROM {Product}" -o products.csv --sep ,   # comma-separated
+
+# JSON (array of objects keyed by column) for jq
+./hac flexsearch "SELECT {code} FROM {Product}" -f json | jq -r '.[].code'
 ----
+
+Output notes:
+
+* stdout carries only the result; prompts, spinners and warnings go to stderr / the terminal, so `>`, `|` and
+  a query piped on stdin all work together with the password prompts.
+* In CSV, NULL is an empty cell (`table` shows `NULL`, `json` writes `null`).
+* When the result has exactly `-n` rows a warning says it is probably truncated: HAC does not report the total.
 
 *Flags:*
 
 |===
 |Flag |Default |Description
 
-|`-e, --environment` |`d1` |Environment code
-|`--aspect` |`backoffice` |Aspect containing HAC
-|`--hac-path` |`/hac` |Path to HAC within the aspect URL
 |`--sql` |false |Execute as direct SQL instead of FlexibleSearch
 |`-n, --max-count` |200 |Maximum number of results
-|`-f, --format` |`table` |Output format: `table` or `csv`
+|`-f, --format` |from `-o` extension, else `table` |`table`, `csv` or `json`
+|`-o, --output` | |Write the result to a file instead of stdout (overwrites)
+|`--sep` |`;` |CSV separator, one character (`'\t'` = tab)
 |`-l, --locale` | |Locale for query execution (e.g. `en`, `de`)
 |`--query-timeout` |0 |Query timeout in milliseconds (0 = disabled)
 |`--cancel-query-timeout` |0 |Cancel query timeout in milliseconds
@@ -285,9 +391,6 @@ Executes: `SELECT count({PK}) FROM {TypeCode} [WHERE condition]`
 |===
 |Flag |Default |Description
 
-|`-e, --environment` |`d1` |Environment code
-|`--aspect` |`backoffice` |Aspect containing HAC
-|`--hac-path` |`/hac` |Path to HAC within the aspect URL
 |`--where` | |Optional WHERE clause (without the WHERE keyword)
 |===
 
@@ -298,7 +401,7 @@ List all codes for a SAP Commerce enum type.
 [source,bash]
 ----
 ./hac enumcodes OrderStatus
-./hac enumcodes -l de -f csv ArticleApprovalStatus
+./hac enumcodes -l de -o approval.csv ArticleApprovalStatus
 ----
 
 *Flags:*
@@ -306,15 +409,21 @@ List all codes for a SAP Commerce enum type.
 |===
 |Flag |Default |Description
 
-|`-e, --environment` |`d1` |Environment code
-|`--aspect` |`backoffice` |Aspect containing HAC
-|`-l, --lang` |`en` |Language for localized enum name
-|`-f, --format` |`table` |Output format: `table` or `csv`
+|`-l, --locale` |`en` |Locale of the localized enum name
+|`-n, --max-count` |1000 |Maximum number of codes
+|`-f, --format` |from `-o` extension, else `table` |`table`, `csv` or `json`
+|`-o, --output` | |Write the result to a file instead of stdout (overwrites)
+|`--sep` |`;` |CSV separator, one character (`'\t'` = tab)
+|`--query-timeout` |0 |Query timeout in milliseconds (0 = disabled)
+|`--cancel-query-timeout` |0 |Cancel query timeout in milliseconds
 |===
 
 ==== groovy
 
 Execute a Groovy script via the HAC console. Accepts a script string, file path, directory, or stdin.
+
+Runs *once*, on one node of the `backoffice` aspect. `-a all` runs it on one node of every aspect;
+`--all-nodes` on every replica — each run is separate, so a `--commit` script commits once per node.
 
 [source,bash]
 ----
@@ -334,6 +443,10 @@ echo 'println "hello"' | ./hac groovy
 
 # With database commit
 ./hac groovy --commit my-script.groovy
+
+# Run on one node of every aspect / on every replica
+./hac groovy -a all my-script.groovy
+./hac groovy --all-nodes 'println InetAddress.localHost.hostName'
 ----
 
 *Flags:*
@@ -341,12 +454,24 @@ echo 'println "hello"' | ./hac groovy
 |===
 |Flag |Default |Description
 
-|`-e, --environment` |`d1` |Environment code
-|`-a, --aspect` |`backoffice` |Aspect(s) to target
-|`--all-aspects` |false |Run on all configured aspects
-|`--node` | |Pin to a specific cluster node (ROUTE cookie)
 |`--commit` |false |Commit database changes (default: rollback)
+|`--all-nodes` |false |Run on every replica of the aspect(s), not just one node
+|`-y, --yes` |false |Skip the production confirmation
 |===
+
+==== prop get / prop set
+
+Read or change SAP platform properties on every targeted node (default `-a all`).
+Not to be confused with `config`, which configures `hac` itself.
+
+[source,bash]
+----
+./hac prop get mail.smtp.server build.version
+./hac prop set mail.smtp.server=localhost -e s1 -a backoffice
+----
+
+`prop get` reads via `configurationService` in the Groovy console; `prop set` posts to the HAC
+config store (`/platform/configstore`) — a runtime change on that node.
 
 ==== loglevel
 
@@ -357,19 +482,12 @@ Change Log4j logger levels at runtime across all targeted aspects.
 ./hac loglevel de.hybris.platform.order=DEBUG
 ./hac loglevel de.hybris.platform.order=DEBUG com.example.MyService=WARN
 ./hac loglevel com.example.MyService=INFO -a backoffice
+./hac loglevel com.example.MyService=TRACE --node api-8477ccd75c-jwxwn
+./hac loglevel com.example.MyService=INFO -e p1 --yes   # no production prompt
 ----
 
 Valid levels: `TRACE` `DEBUG` `INFO` `WARN` `ERROR` `FATAL` `OFF`
 
-*Flags:*
-
-|===
-|Flag |Default |Description
-
-|`-e, --environment` |`d1` |Environment code
-|`-a, --aspect` | |Aspect(s) to target (default: all)
-|`--all-aspects` |false |Target all configured aspects
-|===
 
 ==== cache clear
 
@@ -381,15 +499,6 @@ Clear region cache on all targeted nodes.
 ./hac cache clear -a backoffice -e s1
 ----
 
-*Flags:*
-
-|===
-|Flag |Default |Description
-
-|`-e, --environment` |`d1` |Environment code
-|`-a, --aspect` | |Aspect(s) to target (default: all)
-|`--all-aspects` |false |Target all configured aspects
-|===
 
 ==== cronjobs
 
@@ -400,7 +509,7 @@ Show CronJob execution statistics. Requires one of `--cronjob`, `--job`, or `--b
 ./hac cronjobs --cronjob myBackofficeJob
 ./hac cronjobs --job myJob --like
 ./hac cronjobs --bean com.example.myBean --like -f csv
-./hac cronjobs -c myJob -e s1 --max-count 50
+./hac cronjobs -c myJob -e s1 -n 50
 ----
 
 *Flags:*
@@ -408,14 +517,14 @@ Show CronJob execution statistics. Requires one of `--cronjob`, `--job`, or `--b
 |===
 |Flag |Default |Description
 
-|`-e, --environment` |`d1` |Environment code
-|`--aspect` |`backoffice` |Aspect containing HAC
 |`-c, --cronjob` | |Filter by CronJob code (exact match)
 |`-j, --job` | |Filter by Job code (exact match)
 |`-b, --bean` | |Filter by ServiceLayerJob spring bean ID (exact match)
 |`--like` |false |Use `LIKE '%value%'` instead of exact match
-|`--max-count` |200 |Maximum number of results
-|`-f, --format` |`table` |Output format: `table` or `csv`
+|`-n, --max-count` |200 |Maximum number of results
+|`-f, --format` |from `-o` extension, else `table` |`table`, `csv` or `json`
+|`-o, --output` | |Write the result to a file instead of stdout (overwrites)
+|`--sep` |`;` |CSV separator, one character (`'\t'` = tab)
 |===
 
 Columns returned: `job`, `cron_job`, `pk`, `status`, `result`, `start_time`, `end_time`, `duration_sec`
@@ -429,6 +538,7 @@ Show start time and uptime for each targeted node.
 ./hac uptime
 ./hac uptime --format timestamp
 ./hac uptime -a backoffice -a api -e s1
+./hac uptime --node api-8477ccd75c-jwxwn
 ----
 
 Example output:
@@ -443,30 +553,18 @@ Example output:
 |===
 |Flag |Default |Description
 
-|`-e, --environment` |`d1` |Environment code
-|`-a, --aspect` | |Aspect(s) to target (default: all)
-|`--all-aspects` |false |Target all configured aspects
-|`--format` |`datetime` |Output format: `datetime` (ISO 8601) or `timestamp` (milliseconds)
+|`-f, --format` |`datetime` |Output format: `datetime` (ISO 8601) or `timestamp` (milliseconds)
 |===
 
 === Credentials commands
-
-==== credentials list
-
-List all projects and subscriptions stored in the vault.
-
-[source,bash]
-----
-./hac credentials list
-----
 
 ==== credentials edit
 
 Edit stored credentials interactively, then optionally verify the HAC login
 (useful after `HAC authentication failed: invalid credentials`).
 
-* *direct* project — HAC username and password.
-* *ccv2* project — choose SAP login/password, default HAC login/password, or the HAC override of a
+* *direct* project — HAC URL, username and password.
+* *ccv2* project — choose the S-user of the subscription (an S-user already in the vault keeps its password; change passwords with `credentials sap-password`), default HAC login/password, or the HAC override of a
   single environment. Clearing the username of an override removes it (the environment falls back to the default).
 
 At password prompts press Enter to keep the current password.
@@ -477,14 +575,19 @@ At password prompts press Enter to keep the current password.
 ./hac credentials edit my-project -s t1 -e p1  # straight to HAC creds of p1
 ----
 
-==== credentials delete
+==== credentials sap-password
 
-Delete all credentials of a project from the vault.
+After an SAP password rotation: store the new S-user password in every project/subscription of the vault
+that uses that S-user, in one go. The new password is checked with a portal login first (with OTP if
+required, and the fresh session is cached); nothing is saved if that login fails. Skip the check with
+`--no-verify`. With one S-user in the vault it is picked automatically, otherwise from a menu.
 
 [source,bash]
 ----
-./hac credentials delete my-project
+./hac credentials sap-password
 ----
+
+An expired password must first be changed in the SAP portal; `hac` only stores the new one.
 
 == File layout
 
@@ -504,7 +607,7 @@ Delete all credentials of a project from the vault.
 * *credentials.enc* — AES-256-GCM encrypted. Key derived via Argon2id (time=1, mem=64MiB, threads=4). File permissions: `0600`.
 * *sessions/* — plain JSON cookie files. Treat as sensitive. Permissions: `0600`.
 * The HTTP client skips TLS verification for HAC connections (self-signed certificates in CCV2).
-* Values passed to `cronjobs`, `config get`, `count` and `enumcodes` are escaped/validated before being
+* Values passed to `cronjobs`, `prop get`, `count` and `enumcodes` are escaped/validated before being
   embedded into FlexibleSearch or Groovy.
 
 == Development
@@ -517,7 +620,7 @@ make race        # go test -race ./...
 make lint        # golangci-lint (config: .golangci.yml)
 make check       # vet + lint + test (same as CI)
 make cover       # coverage summary
-make completion  # regenerate completion.sh
+bin/hac completion zsh  # shell completion script (also bash/fish/powershell)
 
 # Run tests for a specific package
 go test ./internal/hac/... -v

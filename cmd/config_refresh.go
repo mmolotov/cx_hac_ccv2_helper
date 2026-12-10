@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/config"
@@ -23,49 +24,23 @@ func init() {
 }
 
 func runConfigRefresh(_ *cobra.Command, _ []string) error {
-	project, subscription, err := requireProjectSub()
+	project, subscription := flagProject, flagSubscription
+
+	projCfg, err := loadProject(project)
 	if err != nil {
 		return err
-	}
-
-	projCfg, err := config.LoadProject(project)
-	if err != nil {
-		return fmt.Errorf("loading project config: %w", err)
-	}
-	if projCfg == nil {
-		return fmt.Errorf("project %q not found — run 'config setup' first", project)
 	}
 	if projCfg.Type == "direct" {
 		return fmt.Errorf("project %q is a direct project — config refresh is not applicable", project)
 	}
-	sub, ok := projCfg.Subscriptions[subscription]
-	if !ok {
-		return fmt.Errorf("subscription %q not found under project %q — run 'config setup' first", subscription, project)
+	sub, err := subscriptionOf(projCfg, project, subscription)
+	if err != nil {
+		return err
 	}
 
-	// Authenticate: prefer cached session, fall back to full SAML auth.
-	client, err := portal.NewPortalClient()
+	client, err := portalSession(project, subscription, sub.SubscriptionID)
 	if err != nil {
-		return fmt.Errorf("creating portal client: %w", err)
-	}
-	client.Debug = flagDebug
-
-	sess, err := portal.LoadSession(project, subscription)
-	if err != nil {
-		return fmt.Errorf("loading session cache: %w", err)
-	}
-	if sess != nil {
-		if err := portal.RestoreSession(client, sess); err != nil {
-			return fmt.Errorf("restoring session: %w", err)
-		}
-		pterm.Info.Println("Using cached portal session.")
-	} else {
-		if err := refreshDoAuth(client, project, subscription, sub.SubscriptionID); err != nil {
-			return err
-		}
-		if err := portal.SaveSession(client, project, subscription); err != nil {
-			pterm.Warning.Printf("Could not save session cache: %v\n", err)
-		}
+		return err
 	}
 
 	// Re-fetch routes for each environment.
@@ -78,12 +53,8 @@ func runConfigRefresh(_ *cobra.Command, _ []string) error {
 		if errors.Is(err, portal.ErrSessionExpired) && !sessionRefreshed {
 			spinner.Warning("Session expired, re-authenticating...")
 			sessionRefreshed = true
-			portal.DeleteSession(project, subscription) //nolint:errcheck
-			if authErr := refreshDoAuth(client, project, subscription, sub.SubscriptionID); authErr != nil {
+			if authErr := portalRelogin(client, project, subscription, sub.SubscriptionID); authErr != nil {
 				return authErr
-			}
-			if err := portal.SaveSession(client, project, subscription); err != nil {
-				pterm.Warning.Printf("Could not save session cache: %v\n", err)
 			}
 			services, err = client.GetServices(sub.SubscriptionID, envCode)
 		}
@@ -120,6 +91,40 @@ func runConfigRefresh(_ *cobra.Command, _ []string) error {
 
 // refreshDoAuth loads SAP credentials from the vault and runs SAML authentication.
 // Used for initial auth and for re-auth after session expiry.
+// portalSession returns a portal client on the cached session, or after a SAML login when there is none.
+func portalSession(project, subscription, subscriptionID string) (*portal.PortalClient, error) {
+	client, err := portal.NewPortalClient()
+	if err != nil {
+		return nil, fmt.Errorf("creating portal client: %w", err)
+	}
+	client.Debug = flagDebug
+
+	sess, err := portal.LoadSession(project, subscription)
+	if err != nil {
+		return nil, fmt.Errorf("loading session cache: %w", err)
+	}
+	if sess == nil {
+		return client, portalRelogin(client, project, subscription, subscriptionID)
+	}
+	if err := portal.RestoreSession(client, sess); err != nil {
+		return nil, fmt.Errorf("restoring session: %w", err)
+	}
+	pterm.Info.Println("Using cached portal session.")
+	return client, nil
+}
+
+// portalRelogin runs the SAML login on client (e.g. after portal.ErrSessionExpired) and caches the new session.
+func portalRelogin(client *portal.PortalClient, project, subscription, subscriptionID string) error {
+	portal.DeleteSession(project, subscription) //nolint:errcheck
+	if err := refreshDoAuth(client, project, subscription, subscriptionID); err != nil {
+		return err
+	}
+	if err := portal.SaveSession(client, project, subscription); err != nil {
+		pterm.Warning.Printf("Could not save session cache: %v\n", err)
+	}
+	return nil
+}
+
 func refreshDoAuth(client *portal.PortalClient, project, subscription, subscriptionID string) error {
 	masterPwd, err := ui.PromptPassword("Vault master password")
 	if err != nil {
@@ -150,14 +155,36 @@ func refreshDoAuth(client *portal.PortalClient, project, subscription, subscript
 		}
 	}
 
-	spinner, _ := pterm.DefaultSpinner.Start("Authenticating via SAML SSO...")
-	if err := client.Authenticate(subscriptionID, portal.AuthConfig{
-		SAPLogin:    sapLogin,
-		SAPPassword: sapPwd,
-	}); err != nil {
-		spinner.Fail("Authentication failed")
+	login := func() error {
+		spinner, _ := pterm.DefaultSpinner.Start("Authenticating via SAML SSO...")
+		if err := client.Authenticate(subscriptionID, portal.AuthConfig{SAPLogin: sapLogin, SAPPassword: sapPwd}); err != nil {
+			spinner.Fail("Authentication failed")
+			return err
+		}
+		spinner.Success("Authenticated")
+		return nil
+	}
+	err = login()
+	if !errors.Is(err, portal.ErrLoginRejected) {
 		return err
 	}
-	spinner.Success("Authenticated")
+
+	// Most likely the password was rotated: ask once for the new one (more tries risk locking the S-user).
+	pterm.Warning.Printfln("%v", err)
+	if sapPwd, err = ui.PromptPassword(fmt.Sprintf("New SAP password for %s (Enter to abort)", sapLogin)); err != nil {
+		return err
+	}
+	if sapPwd == "" {
+		return portal.ErrLoginRejected
+	}
+	if err := login(); err != nil {
+		return err
+	}
+	if updated := setSAPPassword(store, sapLogin, sapPwd); len(updated) > 0 {
+		if err := config.SaveCredentials(store, masterPwd); err != nil {
+			return fmt.Errorf("saving credentials vault: %w", err)
+		}
+		pterm.Success.Printf("New SAP password saved for %s: %s\n", sapLogin, strings.Join(updated, ", "))
+	}
 	return nil
 }

@@ -4,7 +4,7 @@ import "github.com/spf13/cobra"
 
 var configCmd = &cobra.Command{
 	Use:   "config",
-	Short: "Manage hac configuration",
+	Short: "Set up hac itself: projects, environments, routes (SAP properties: see prop)",
 }
 
 func init() {
