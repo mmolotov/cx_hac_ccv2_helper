@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Before a push: this repository is public, so refuse commits that name a customer, in the message or in the content.
+# The words are in .git/info/private-words, one regular expression per line: in here they would be public themselves.
+# Once per clone: git config core.hooksPath .agents/git-hooks
+set -uo pipefail
+words=$(git rev-parse --git-path info/private-words)
+if [[ ! -s "$words" ]]; then
+  echo "pre-push: $words is missing: put the customer names in it, one regular expression per line" >&2
+  exit 1
+fi
+while read -r _ sha _; do
+  [[ "$sha" =~ ^0+$ ]] && continue # deletes a branch
+  log=$(git log --cc --format='commit %h%n%B' "$sha" --not --remotes="$1") || exit 1
+  grep -niE -f "$words" <<<"$log" >&2
+  if [[ $? != 1 ]]; then # 1 = no match, more = a broken expression
+    echo "pre-push: the new commits name a customer (see above), and this repository is public" >&2
+    exit 1
+  fi
+done

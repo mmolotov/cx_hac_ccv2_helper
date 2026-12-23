@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,8 +55,13 @@ func TestMCPToolsListed(t *testing.T) {
 			t.Errorf("%s: no environment in input schema", tool.Name)
 		}
 	}
-	if got := strings.Join(names, ","); got != "cronjobs,deployed,flexsearch,groovy,loglevel,prop_get,prop_set,uptime" {
-		t.Errorf("tools = %s", got)
+	var documented []string
+	for _, m := range readmeToolRowRe.FindAllStringSubmatch(readmeSections(t)["MCP server"], -1) {
+		documented = append(documented, m[1])
+	}
+	slices.Sort(documented)
+	if !slices.Equal(names, documented) {
+		t.Errorf("tools = %v, the table in the README has %v", names, documented)
 	}
 }
 
