@@ -42,8 +42,8 @@ list commands in its `tools.allowed`, that denies all the others. Keep this file
   `HAC_VAULT_PASSWORD_CMD` (a shell command printing the master password) replaces the vault prompt.
   `prop get` prints the values of secrets too, only `hac mcp` hides them: do not read such keys, nor use a mask that
   can match them.
-- **State-changing commands:** `groovy --commit`, `prop set`, `loglevel`, `cache clear`, `auth`,
-  `config setup/refresh/remove` hit real environments or delete local data — ask before running. Environments `p*` are production:
+- **State-changing commands:** `groovy --commit`, `prop set`, `loglevel`, `cache clear`, `auth`, `credentials`,
+  `config setup/refresh/remove` hit real environments or change local data — ask before running. Environments `p*` are production:
   the state-changing ones prompt for confirmation there, which fails without a TTY — add `--yes` only after
   the user approved that exact command.
   Read-only commands (`flexsearch`, `count`, `enumcodes`, `cronjobs`, `uptime`, `prop get`, `config list`) are pre-allowed.
@@ -68,7 +68,7 @@ cmd/
                           newHACClient(), resolveHACTargets(), aspectsForNode(), confirmProduction(),
                           vaultMasterPassword() ($HAC_VAULT_PASSWORD_CMD or prompt), loadVault(),
                           selectAspects() (checks -p/-s/-e/-a/--node before any prompt), environmentOf()
-  completion.go       — shell completion of -p/-s/-e/-a values from project YAML
+  completion.go       — shell completion of -p/-s/-e/-a/--node values from project YAML
   auth.go             — auth login/logout
   config.go           — configCmd root (setup of hac itself — not SAP properties)
   config_projects.go  — config list [--creds], config remove <project> [-s] (config + vault + sessions)
@@ -83,7 +83,7 @@ cmd/
   deployed.go         — deployed [-e env...|all] [-f/-o]; deployments + builds from the portal;
                         currentDeployment()
   flexsearch.go       — flexsearch command (FlexibleSearch + SQL); checkFormat; queryOutput (-f/-o/--sep,
-                        shared by flexsearch/enumcodes/cronjobs), warnIfTruncated, printQueryTable/CSV/JSON
+                        shared by flexsearch/enumcodes/cronjobs/deployed), warnIfTruncated, printQueryTable/CSV/JSON
   enumcodes.go        — enumcodes command
   groovy.go           — groovy command (script/file/dir/stdin)
   credentials.go      — credentials root (passwords only; projects are listed/removed via config)
@@ -100,7 +100,7 @@ cmd/
   mcp.go              — hac mcp: stdio MCP server (go-sdk) for one -p/-s; tools flexsearch, groovy, cronjobs,
                         prop_get, uptime, prop_set, loglevel, deployed; mcpConfirm() asks via elicitation (multi round-trip input
                         request) before any p* HAC call, groovy commit, prop_set, loglevel; fails closed; a wrong
-                        target fails before the question. mcpInstructions(): environments, VPN from the config.
+                        target fails before the question. mcpInstructions(): environments and aspects of the config, VPN.
                         Sets portalLoginDisabled: no OTP without a terminal, the error says to run auth login
   escape.go           — escapeSQLString, groovyQuote, validateTypeCode, validateLocale
 
@@ -165,7 +165,7 @@ client, err := newHACClient(myOpts)            // errors unless exactly one aspe
 ```
 
 `resolveHACTargets` is the shared core inside `run_hac.go`: takes project/subscription from the global flags,
-validates subscription/environment/aspects (errors list the available values), narrows to the aspect that
+validates subscription/environment/aspects (for the first two the error lists the available values), narrows to the aspect that
 owns `--node`, asks for production confirmation if `Writes` — all *before* prompting for the vault password —
 then resolves HAC credentials and expands aspects → targets. Handles both `direct` and
 `ccv2` project types transparently.
@@ -201,7 +201,7 @@ then resolves HAC credentials and expands aspects → targets. Handles both `dir
 4. **submitForm(nextURL, +j_username+j_password)** — credentials → SAML ACS
 5. **handleACS** — POST ACS data; detects 2FA
 6. **twoFactorChoiceTOTP** (optional) — select TOTP method; extracts JSESSIONID
-7. **twoFactorAuth** (optional) — prompt OTP, POST `j_otpcode` + CSRF headers; follows 302 → `/login/callback`
+7. **twoFactorAuth** — prompt OTP, POST `j_otpcode` + CSRF headers; follows 302 → `/login/callback`
 
 ### Vault (`internal/config/vault.go`)
 
@@ -223,8 +223,6 @@ All POST requests include `_csrf` in form body (where applicable) + `X-CSRF-TOKE
 
 ### Commands Reference
 
-| Command | Flags | Notes |
-|---------|-------|-------|
 Global: `-p` (`$HAC_PROJECT` or local), `-s` (`$HAC_SUBSCRIPTION` or t1), `--debug`.
 Every HAC command also takes `-e` (`$HAC_ENVIRONMENT` or d1), `-a` (repeatable; `all` = every aspect), `--hac-path`,
 `--node`. State-changing ones (`prop set`, `loglevel`, `cache clear`, `groovy --commit`) add `-y/--yes`.
