@@ -680,7 +680,8 @@ how to store the password. If the client does not find `hac` on its `PATH`, give
   `$HAC_ENVIRONMENT` or `d1`.
 * `prop_get` hides values that look like secrets, judging by the key (`password`, `token`, `apiKey`...) or the value
   (a connection string with `AccountKey=`): the agent gets `(hidden)`, `hac prop get` shows the value to you. This
-  only keeps secrets out of the conversation by accident. It is no protection: the agent can still run Groovy.
+  only keeps a secret from slipping into the conversation. It is no protection: the agent can still read it with
+  `groovy`.
 * `deployed` uses the portal session of `hac auth login`. The server cannot log in itself, because the one-time
   code needs a terminal: when the session is over, the agent asks you to run `hac auth login`.
 * When a session starts, the agent is told which environments and aspects are configured, so it does not try

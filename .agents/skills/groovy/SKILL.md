@@ -10,6 +10,7 @@ Rules:
 - Common services: flexibleSearchService, modelService, catalogService, catalogVersionService,
   configurationService, userService, sessionService, impexService, cronJobService
 - Use `spring.getBean('beanName')` for beans that are not bound directly
+- To read properties no script is needed: `hac prop get <key>...`, or a mask such as `'*timeout*'`
 - Scripts run in ROLLBACK mode by default; the --commit flag is required to persist changes
 - `println` output lands in OutputText; the return value lands in ExecutionResult
 - Page through large result sets (FlexibleSearchQuery.setCount/setStart); avoid long-running loops
