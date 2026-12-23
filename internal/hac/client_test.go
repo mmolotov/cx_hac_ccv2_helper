@@ -10,7 +10,7 @@ import (
 )
 
 func TestLoginStatus(t *testing.T) {
-	for code, want := range map[int]string{403: "check the VPN", 404: "no HAC at", 503: "no pod is ready", 500: "HTTP 500"} {
+	for code, want := range map[int]string{403: "closed by the IP filter", 404: "no HAC at", 503: "no pod is ready", 500: "HTTP 500"} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(code)
 			fmt.Fprint(w, "<html>error page</html>")
@@ -78,7 +78,7 @@ func TestExecuteAll(t *testing.T) {
 	defer srv.Close()
 	api, bo, sf := Target{Tag: "api", URL: srv.URL + "/api"}, Target{Tag: "bo", URL: srv.URL + "/bo"}, Target{Tag: "sf", URL: srv.URL + "/sf"}
 	run := func(targets ...Target) (string, string) {
-		warnings, err := ExecuteAll(targets, false, func(_ *Client, t Target) error {
+		warnings, err := ExecuteAll(targets, false, false, func(_ *Client, t Target) error {
 			if t.Tag == "sf" {
 				return errors.New("boom")
 			}

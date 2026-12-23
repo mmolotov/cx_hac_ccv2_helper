@@ -366,7 +366,8 @@ the node.
 
 A failed target does not stop the others: the command goes on, then names every failed node with its reason
 and exits with an error. An aspect without HAC (HTTP 404, typical for `api`) is only a warning, as long as
-another target worked.
+another target worked. The same goes for an aspect closed by its IP filter (HTTP 403), except for commands that
+change state: those report it as an error, because its nodes did not get the change.
 
 *Production guard.* State-changing commands — `prop set`, `loglevel`, `cache clear`, `groovy --commit` —
 ask for confirmation when the environment code starts with `p`. Pass `-y, --yes` to skip it
@@ -514,7 +515,8 @@ Not to be confused with `config`, which configures `hac` itself.
 ./hac prop set mail.smtp.server=localhost -e s1 -a backoffice
 ----
 
-`prop get` reads via `configurationService` in the Groovy console; `prop set` posts to the HAC
+`prop get` reads via `configurationService` in the Groovy console and prints `key = (not set)` for a key that
+does not exist, unlike `key =` for an empty value; `prop set` posts to the HAC
 config store (`/platform/configstore`) — a runtime change on that node.
 
 ==== loglevel

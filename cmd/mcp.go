@@ -62,7 +62,8 @@ func mcpInstructions() string {
 			strings.Join(slices.Sorted(maps.Keys(sub.Environments[code].Aspects)), ", "))
 	}
 	b.WriteString("This S-user has no access to any other environment. That is normal: do not try them.\n" +
-		"HAC needs the VPN: on HTTP 403 ask the user to check it, do not retry.\n" +
+		"HAC needs the VPN: if every aspect answers HTTP 403, ask the user to check it, do not retry. " +
+		"If another aspect answers, the VPN is fine and the IP filter of that one is closed.\n" +
 		"One call covers one environment: to compare environments, send a call for each of them in parallel.\n")
 	return b.String()
 }
@@ -88,7 +89,7 @@ func newMCPServer() *mcp.Server {
 	}, mcpGroovy)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "prop_get",
-		Description: "Read platform properties (key = value) on every node of the aspect(s) (default all).",
+		Description: "Read platform properties (key = value, or key = (not set)) on every node of the aspect(s) (default all).",
 		Annotations: readOnly,
 	}, mcpPropGet)
 	mcp.AddTool(s, &mcp.Tool{
@@ -256,7 +257,7 @@ func mcpPropGet(_ context.Context, req *mcp.CallToolRequest, in propGetIn) (*mcp
 		return res, nil, nil
 	}
 	out, err := runOnHACOutput(opts, func(c *hac.Client, _ hac.Target, out io.Writer) error {
-		return execPropGet(c, out, in.Keys) // a key that is not set is left out
+		return execPropGet(c, out, in.Keys)
 	})
 	return textResult(out, err), nil, nil
 }

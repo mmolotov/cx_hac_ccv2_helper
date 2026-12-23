@@ -106,9 +106,10 @@ func DialTarget(t *Target, debug bool) (*Client, error) {
 }
 
 // ExecuteAll dials each target and calls fn. The error names every failed target with its reason. A target
-// without HAC is only a warning if another target worked: with every aspect selected that is expected.
-func ExecuteAll(targets []Target, debug bool, fn func(*Client, Target) error) (warnings []string, err error) {
-	var failed, noHAC []error
+// without HAC or closed by its IP filter is only a warning if another target worked: with every aspect selected
+// that is expected. A write still fails on the filter: the node is there and did not get the change.
+func ExecuteAll(targets []Target, debug, writes bool, fn func(*Client, Target) error) (warnings []string, err error) {
+	var failed, skipped []error
 	for _, t := range targets {
 		if len(targets) > 1 {
 			pterm.DefaultSection.Printf("Target: %s\n", t.Tag)
@@ -117,16 +118,16 @@ func ExecuteAll(targets []Target, debug bool, fn func(*Client, Target) error) (w
 		if err == nil {
 			err = fn(client, t)
 		}
-		if errors.Is(err, ErrNoHAC) {
-			noHAC = append(noHAC, fmt.Errorf("%s: %w", t.Tag, err))
+		if errors.Is(err, ErrNoHAC) || !writes && errors.Is(err, ErrIPFilter) {
+			skipped = append(skipped, fmt.Errorf("%s: %w", t.Tag, err))
 		} else if err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", t.Tag, err))
 		}
 	}
-	if len(failed)+len(noHAC) == len(targets) {
-		failed = append(failed, noHAC...)
+	if len(failed)+len(skipped) == len(targets) {
+		failed = append(failed, skipped...)
 	} else {
-		for _, e := range noHAC {
+		for _, e := range skipped {
 			warnings = append(warnings, e.Error()+", skipped")
 		}
 	}
