@@ -121,9 +121,9 @@ internal/
     loglevel.go       — ChangeLogLevel: POST /platform/log4j/changeLevel (form-encoded)
     cache.go          — ClearRegionCache: POST /monitoring/cache/regionCache/clear
     manager.go        — Target, ResolveTargetsDirect, ResolveTargetsCCV2, DialTarget (sets the Target to the node that
-                        answered: ROUTE cookie; an explicit --node must match), ExecuteAll (error = reason per
-                        target; one without HAC is a warning if another one worked, for reads also one closed by
-                        its IP filter)
+                        answered: ROUTE cookie; an explicit --node must match), ExecuteAll (all logins at once, then
+                        fn on the targets one by one; error = reason per target; one without HAC is a warning if
+                        another one worked, for reads also one closed by its IP filter)
   portal/
     client.go         — PortalClient: http.Client + cookiejar + TLS skip verify
     auth.go           — IAS OAuth2 SSO flow; goquery HTML parsing

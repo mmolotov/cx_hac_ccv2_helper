@@ -114,13 +114,13 @@ func TestMCPFailureReasons(t *testing.T) {
 		{"a write misses the closed storefront", &fakeHAC{status: map[string]int{"storefront": 403}}, "prop_set",
 			map[string]any{"properties": map[string]any{"a": "1"}}, true,
 			[]string{"[backoffice-1] a = 1\n", "error: hcs_platform_storefront/storefront-1: ", "HTTP 403, closed by the IP filter"}},
-		{"empty property", props(`[["a.b",""]]`), "prop_get", map[string]any{"keys": []string{"a.b"}}, false,
+		{"empty property", props(`[[["a.b",""]]]`), "prop_get", map[string]any{"keys": []string{"a.b"}}, false,
 			[]string{"[backoffice-1] a.b = \n"}},
-		{"no such property", props(`[]`), "prop_get", map[string]any{"keys": []string{"a.b"}}, false,
-			[]string{"[backoffice-1] a.b = (not set)\n"}},
-		{"mask over a secret", props(`[["a.b","1"],["a.password","hush"]]`), "prop_get", map[string]any{"keys": []string{"a.*"}}, false,
+		{"no such property", props(`[[],[["a.c","1"]]]`), "prop_get", map[string]any{"keys": []string{"a.b", "a.c"}}, false,
+			[]string{"[backoffice-1] a.b = (not set)\n[backoffice-1] a.c = 1\n"}},
+		{"mask over a secret", props(`[[["a.b","1"],["a.password","hush"]]]`), "prop_get", map[string]any{"keys": []string{"a.*"}}, false,
 			[]string{"[backoffice-1] a.b = 1\n[backoffice-1] a.password = (hidden)\n[storefront-1]"}},
-		{"mask over too much", props("[" + strings.Repeat(`["a.b","1"],`, maxProps) + `["a.last","1"]]`), "prop_get", map[string]any{"keys": []string{"a.*"}}, false,
+		{"mask over too much", props("[[" + strings.Repeat(`["a.b","1"],`, maxProps) + `["a.last","1"]]]`), "prop_get", map[string]any{"keys": []string{"a.*"}}, false,
 			[]string{"[backoffice-1] a.b = 1\n[backoffice-1] (more than 200 properties match a.*: narrow the mask)\n"}},
 		{"cron job", &fakeHAC{answer: map[string]any{"headers": []string{"cron_job", "active"}, "resultList": [][]any{{"cj1", "1"}}}},
 			"cronjobs", map[string]any{"cronjob": "cj1"}, false, []string{"[\n  {\n    \"cron_job\": \"cj1\",\n    \"active\": \"1\"\n  }\n]\n"}},
@@ -172,6 +172,10 @@ func TestMCPOutdatedPods(t *testing.T) {
 	}
 	if text := set("storefront"); text != "a = 1\n" {
 		t.Errorf("up-to-date config: %q", text)
+	}
+	h.pods["storefront"] = []string{"storefront-new"} // one new pod for one old: only its name gives it away
+	if text := set("storefront"); !strings.HasPrefix(text, "a = 1\nwarning: the node list in the config is outdated") {
+		t.Errorf("one renamed pod: %q", text)
 	}
 
 	// a pod asked for by name must not be replaced
