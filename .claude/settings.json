@@ -49,18 +49,10 @@
     ]
   },
   "hooks": {
-    "PostToolUse": [
-      {
-        "matcher": "Edit|Write|MultiEdit",
-        "hooks": [
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.agents/hooks/gofmt.sh", "timeout": 60 }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.agents/hooks/go-test.sh", "timeout": 300 }
+          { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.agents/hooks/check.sh", "timeout": 300 }
         ]
       }
     ]

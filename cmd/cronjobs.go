@@ -21,7 +21,7 @@ var (
 )
 
 // One row per trigger. shortcut: a trigger set on the job itself is not shown, join {t.job} too if someone uses them.
-const cronJobsQueryTemplate = `SELECT {j.code} as job, {cj.code} as cron_job, {cj.pk} as pk, {status.code} as status,` +
+const cronJobsQuery = `SELECT {j.code} as job, {cj.code} as cron_job, {cj.pk} as pk, {status.code} as status,` +
 	` {result.code} as result, {cj.startTime} as start_time, {cj.endTime} as end_time,` +
 	` datediff(second, {cj.startTime}, {cj.endTime}) as duration_sec, {cj.active} as active,` +
 	` {t.cronExpression} as cron_expression, {t.active} as trigger_active,` +
@@ -64,8 +64,8 @@ func buildCronJobsCondition(field, value string, like bool) string {
 	return fmt.Sprintf("%s = '%s'", field, value)
 }
 
-// cronJobsQuery needs at least one filter; several must all match.
-func cronJobsQuery(cronJob, job, bean string, like bool) (string, error) {
+// cronJobsCondition is the WHERE of cronJobsQuery. It needs at least one filter; several must all match.
+func cronJobsCondition(cronJob, job, bean string, like bool) (string, error) {
 	var where []string
 	for _, f := range [][2]string{{"{cj.code}", cronJob}, {"{j.code}", job}, {"{sj.springId}", bean}} {
 		if f[1] != "" {
@@ -75,14 +75,14 @@ func cronJobsQuery(cronJob, job, bean string, like bool) (string, error) {
 	if where == nil {
 		return "", errors.New("one of cronjob, job or bean is required")
 	}
-	return fmt.Sprintf(cronJobsQueryTemplate, strings.Join(where, " AND ")), nil
+	return strings.Join(where, " AND "), nil
 }
 
 func runCronJobs(_ *cobra.Command, _ []string) error {
 	if err := cronJobsOut.resolve(); err != nil {
 		return err
 	}
-	query, err := cronJobsQuery(cronJobsCronJob, cronJobsJob, cronJobsBean, cronJobsLike)
+	where, err := cronJobsCondition(cronJobsCronJob, cronJobsJob, cronJobsBean, cronJobsLike)
 	if err != nil {
 		return err
 	}
@@ -93,7 +93,7 @@ func runCronJobs(_ *cobra.Command, _ []string) error {
 	}
 
 	spinner, _ := pterm.DefaultSpinner.Start("Fetching CronJob statistics...")
-	result, err := client.ExecuteFlexSearch(hac.QueryRequest{Query: query, MaxCount: cronJobsMaxCount})
+	result, err := client.ExecuteFlexSearch(hac.QueryRequest{Query: fmt.Sprintf(cronJobsQuery, where), MaxCount: cronJobsMaxCount})
 	if err != nil {
 		spinner.Fail("Query failed")
 		return err

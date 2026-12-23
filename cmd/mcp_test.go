@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,8 +55,13 @@ func TestMCPToolsListed(t *testing.T) {
 			t.Errorf("%s: no environment in input schema", tool.Name)
 		}
 	}
-	if got := strings.Join(names, ","); got != "cronjobs,deployed,flexsearch,groovy,loglevel,prop_get,prop_set,uptime" {
-		t.Errorf("tools = %s", got)
+	var documented []string
+	for _, m := range readmeToolRowRe.FindAllStringSubmatch(readmeSections(t)["MCP server"], -1) {
+		documented = append(documented, m[1])
+	}
+	slices.Sort(documented)
+	if !slices.Equal(names, documented) {
+		t.Errorf("tools = %v, the table in the README has %v", names, documented)
 	}
 }
 
@@ -102,6 +108,65 @@ func TestMCPConfirmation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Claude Code shows three lines of a question, so they have to be enough: all of a short call, or its purpose and a link
+// to the full text, which is there until the answer. A long call without a purpose is not asked about.
+func TestMCPConfirmationText(t *testing.T) {
+	startFakeHAC(t, &fakeHAC{}, map[string][]string{"backoffice": {"backoffice-1"}})
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	script := strings.Repeat("import a.b.C\n", 5) + "modelService.removeAll(items)\n"
+	longLine := "SELECT {pk} FROM {Product} WHERE {code} IN (" + strings.Repeat("'1234567', ", 9) + "'1')"
+	const commit, link = "Groovy with COMMIT on fake/t1/d1, aspect backoffice", "file://"
+	for _, tc := range []struct {
+		name, tool string
+		args       map[string]any
+		want       []string // the first three lines; nil = the user is not asked
+		full       string   // what the linked file has to contain
+	}{
+		{"short script", "groovy", map[string]any{"commit": true, "script": "a.stop()\nb.stop()\n"},
+			[]string{commit, "a.stop()", "b.stop()"}, ""},
+		{"short script with a purpose", "groovy", map[string]any{"commit": true, "script": "a.stop()", "purpose": "stop\n\n\na"},
+			[]string{commit, "The agent says: stop a", "a.stop()"}, ""},
+		{"one line too many", "groovy", map[string]any{"commit": true, "script": "a.stop()\nb.stop()", "purpose": "x"},
+			[]string{commit, "The agent says: x", link}, "\n\na.stop()\nb.stop()"},
+		{"long script", "groovy", map[string]any{"commit": true, "script": script, "purpose": "remove the test items"},
+			[]string{commit, "The agent says: remove the test items", link}, commit + "\nThe agent says: remove the test items\n\n" + script},
+		{"long script without a purpose", "groovy", map[string]any{"commit": true, "script": script}, nil, ""},
+		{"one long line", "flexsearch", map[string]any{"environment": "p1", "query": longLine, "purpose": "x"},
+			[]string{"PRODUCTION: Query on fake/t1/p1, aspect backoffice", "The agent says: x", link}, longLine},
+		{"cron jobs", "cronjobs", map[string]any{"environment": "p1", "cronjob": "cj1"},
+			[]string{"PRODUCTION: Find cron jobs on fake/t1/p1, aspect backoffice", "{cj.code} = 'cj1'"}, ""},
+		{"a long purpose does not hide a short call", "cronjobs", map[string]any{"environment": "p1", "cronjob": "cj1", "purpose": longLine},
+			[]string{"PRODUCTION: Find cron jobs on fake/t1/p1, aspect backoffice", "The agent says: " + longLine, "{cj.code} = 'cj1'"}, ""},
+		{"properties", "prop_set", map[string]any{"properties": map[string]any{"b": "2", "a": "1\n2\n3"}, "purpose": "x"},
+			[]string{"Set properties on fake/t1/d1, aspect all", "The agent says: x", link}, "\n\na = 1\n2\n3\nb = 2\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			var full []byte
+			text, _ := callText(t, mcpSession(t, "", func(_ context.Context, r *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+				got = strings.Split(r.Params.Message, "\n")
+				got = got[:min(3, len(got))]
+				if path, ok := strings.CutPrefix(got[len(got)-1], link); ok {
+					got[2] = link
+					path, _, _ = strings.Cut(path, " ")
+					full, _ = os.ReadFile(path)
+				}
+				return &mcp.ElicitResult{Action: "decline"}, nil
+			}), tc.tool, tc.args)
+			if !slices.Equal(got, tc.want) || !strings.Contains(string(full), tc.full) {
+				t.Errorf("question %q, want %q; file %q", got, tc.want, full)
+			}
+			if tc.want == nil && !strings.Contains(text, "again with purpose") {
+				t.Errorf("the agent is not told what is missing: %q", text)
+			}
+			if left, _ := os.ReadDir(tmp); len(left) != 0 {
+				t.Errorf("the file is still there after the answer: %v", left)
+			}
+		})
 	}
 }
 

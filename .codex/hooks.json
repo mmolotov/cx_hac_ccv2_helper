@@ -8,18 +8,10 @@
         ]
       }
     ],
-    "PostToolUse": [
-      {
-        "matcher": "apply_patch",
-        "hooks": [
-          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)/.agents/hooks/gofmt.sh\"", "timeout": 60 }
-        ]
-      }
-    ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)/.agents/hooks/go-test.sh\"", "timeout": 300 }
+          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)/.agents/hooks/check.sh\"", "timeout": 300 }
         ]
       }
     ]

@@ -679,6 +679,10 @@ how to store the password. If the client does not find `hac` on its `PATH`, give
 
 * The question comes up in the MCP client, for every single call, with the query, script or values in it.
   A client that cannot ask (no elicitation) gets an error instead.
+* Claude Code shows only three lines of a question. If the call is longer, these are the target, the purpose in the
+  agent's own words, and a link to a file with the full text (in most terminals Cmd or Ctrl+click opens it). `hac`
+  writes the file for the question and deletes it after your answer: read it before you accept a script. `Ctrl+O`
+  shows the whole call too, but puts a script on one line.
 * Production means an environment code that starts with `p`. Without an environment the tools use
   `$HAC_ENVIRONMENT` or `d1`.
 * `prop_get` hides values that look like secrets, judging by the key (`password`, `token`, `apiKey`...) or the value
@@ -687,6 +691,8 @@ how to store the password. If the client does not find `hac` on its `PATH`, give
   `groovy`.
 * `deployed` uses the portal session of `hac auth login`. The server cannot log in itself, because the one-time
   code needs a terminal: when the session is over, the agent asks you to run `hac auth login`.
+* If no HAC login is saved for an environment, the agent asks you to run `hac credentials edit`. The server reads the
+  vault for every call, so it needs no restart afterwards.
 * When a session starts, the agent is told which environments and aspects are configured, so it does not try
   one your S-user has no access to.
 
