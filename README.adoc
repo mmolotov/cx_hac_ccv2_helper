@@ -32,7 +32,7 @@ MIT License. See link:LICENSE[LICENSE] for details.
 * `cache clear` — clear region cache across all nodes
 * `cronjobs` — find CronJobs: status, last run, triggers and next run
 * `uptime` — show node start time, uptime and build version
-* `mcp` — the same tools for AI agents, with your confirmation for production and for changes
+* `mcp` — most of these as tools for AI agents, with your confirmation for production and for changes
 
 == Requirements
 
@@ -76,7 +76,7 @@ This will:
 
 For a HAC without the portal, such as a local installation, choose the project type `direct`: the wizard then
 asks only for the HAC URL, username and password. Such a project has no environments, aspects or nodes (`-s`,
-`-e`, `-a` and `--node` are ignored), and the portal commands `auth`, `deployed` and `config refresh` do not
+`-e`, `-a`, `--node` and `--hac-path` are ignored), and the portal commands `auth`, `deployed` and `config refresh` do not
 apply to it.
 
 == Configuration
@@ -231,9 +231,9 @@ projects: whether the HAC password is set) and asks for it.
 ----
 
 ----
-PROJECT    TYPE     SUBSCRIPTION   ENVIRONMENTS   UPDATED            SESSION
-local      direct   -              https://localhost:9002/hac   -     -
-my-shop    ccv2     t1             d1,p1,s1       2026-12-09 10:12   until 15:40
+PROJECT   TYPE     SUBSCRIPTION   ENVIRONMENTS                  UPDATED            SESSION
+local     direct   -              https://localhost:9002/hac/   -                  -
+my-shop   ccv2     t1             d1,p1,s1                      2026-12-09 10:12   until 15:40
 ----
 
 ==== config remove
@@ -282,7 +282,7 @@ Authenticate against the CCV2 portal. Uses cached session if valid; otherwise ru
 
 1. Checks for a cached session (`~/.config/hac/sessions/`). If valid, exits immediately.
 2. Prompts for vault master password to load stored credentials.
-3. If credentials not in vault, prompts for SAP email and password interactively.
+3. If they are not in the vault, prompts for the S-user and its password.
 4. Executes IAS OAuth2 SSO flow against `portal.commerce.ondemand.com`. If SAP does not accept the stored
    password (it was rotated), asks once for the new one, retries, and on success saves it for every
    subscription with that S-user — see `credentials sap-password`. The same applies to `config refresh`
@@ -430,6 +430,7 @@ Count items of a given type via FlexibleSearch.
 ./hac count Product
 ./hac count Order --where "{status} = 'CREATED'"
 ./hac count Product -e s1
+n=$(./hac count Product)   # stdout carries only the number
 ----
 
 Executes: `SELECT count({PK}) FROM {TypeCode} [WHERE condition]`
@@ -480,7 +481,7 @@ Runs *once*, on one node of the `backoffice` aspect. `-a all` runs it on one nod
 # From file
 ./hac groovy my-script.groovy
 
-# All files in directory
+# All .groovy files of a directory, in alphabetical order
 ./hac groovy ./scripts/
 
 # From stdin
@@ -583,9 +584,10 @@ several of them, all must match.
 Columns returned: `job`, `cron_job`, `pk`, `status`, `result`, `start_time`, `end_time`, `duration_sec`, `active`,
 `cron_expression`, `trigger_active`, `next_run`
 
-A CronJob with several triggers has a row for each of them. Without a trigger the last three columns are empty. If
-only `cron_expression` is empty, the trigger runs at an interval or a time of day instead: `next_run` shows when.
-`next_run` is also empty when the trigger or the CronJob is not active, because then it does not run.
+A CronJob with several triggers has a row for each of them. Without a trigger the last three columns are empty; a
+trigger set on the Job instead of the CronJob is not shown. If only `cron_expression` is empty, the trigger runs at an
+interval or a time of day instead: `next_run` shows when. `next_run` is also empty when the trigger or the CronJob is
+not active, because then it does not run.
 
 ==== uptime
 
@@ -637,8 +639,8 @@ At password prompts press Enter to keep the current password.
 ==== credentials sap-password
 
 After an SAP password rotation: store the new S-user password in every project/subscription of the vault
-that uses that S-user, in one go. The new password is checked with a portal login first (with OTP if
-required, and the fresh session is cached); nothing is saved if that login fails. Skip the check with
+that uses that S-user, in one go. The new password is checked with a portal login first (with the
+one-time code, and the fresh session is cached); nothing is saved if that login fails. Skip the check with
 `--no-verify`. With one S-user in the vault it is picked automatically, otherwise from a menu.
 
 [source,bash]
@@ -711,7 +713,8 @@ Restart the server after an update of `hac`, or after `config setup` has added a
   (corporate proxies). Use `hac` only on a network you trust.
 * With `HAC_VAULT_PASSWORD_CMD` the vault opens without a question: every process of your user can do the same.
 * Values passed to `cronjobs`, `prop get`, `count` and `enumcodes` are escaped/validated before being
-  embedded into FlexibleSearch or Groovy.
+  embedded into FlexibleSearch or Groovy. The exception is `count --where`: it is a part of the query and goes in
+  unchanged.
 
 == Development
 

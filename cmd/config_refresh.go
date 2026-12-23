@@ -15,7 +15,7 @@ import (
 
 var configRefreshCmd = &cobra.Command{
 	Use:   "refresh",
-	Short: "Re-fetch environments and update aspect routes without changing configured URLs",
+	Short: "Update the node names from the portal; environments and URLs stay as configured",
 	RunE:  runConfigRefresh,
 }
 
@@ -102,8 +102,6 @@ func keepPortalSession(client *portal.PortalClient, project, subscription string
 	}
 }
 
-// refreshDoAuth loads SAP credentials from the vault and runs SAML authentication.
-// Used for initial auth and for re-auth after session expiry.
 // portalSession returns a portal client on the cached session, or after a SAML login when there is none.
 func portalSession(project, subscription, subscriptionID string) (*portal.PortalClient, error) {
 	client, err := portal.NewPortalClient()
@@ -145,6 +143,8 @@ func portalRelogin(client *portal.PortalClient, project, subscription, subscript
 	return nil
 }
 
+// refreshDoAuth loads SAP credentials from the vault and runs SAML authentication.
+// Used for initial auth and for re-auth after session expiry.
 func refreshDoAuth(client *portal.PortalClient, project, subscription, subscriptionID string) error {
 	masterPwd, err := vaultMasterPassword()
 	if err != nil {

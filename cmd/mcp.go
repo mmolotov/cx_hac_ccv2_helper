@@ -93,7 +93,7 @@ func newMCPServer() *mcp.Server {
 		Description: "Find cron jobs by CronJob code, Job code or Spring bean: status, result, last start and end, active, " +
 			"and one row per trigger with its cron expression, active and next run (null if the trigger or the cron job is " +
 			"off: it will not run). A trigger without a cron expression runs at an interval or a time of day (the relative, " +
-			"day, hour, minute and second of Trigger). " +
+			"day, hour, minute and second of Trigger). A trigger set on the job itself is not shown. " +
 			"Production (p*) needs the user's confirmation.",
 		Annotations: readOnly,
 	}, mcpCronJobs)
