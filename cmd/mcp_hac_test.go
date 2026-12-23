@@ -21,7 +21,7 @@ import (
 
 // fakeHAC serves the HAC of several aspects under /<aspect>/hac.
 type fakeHAC struct {
-	status   map[string]int      // aspect -> HTTP status of every page (the balancer's answer)
+	status   map[string]int      // aspect -> HTTP status of every page (the balancer's answer); -1 = the connection breaks
 	badLogin map[string]bool     // aspect -> the credentials are rejected
 	pods     map[string][]string // aspect -> running pods; for any other ROUTE the balancer picks the first and says so
 	answer   map[string]any      // JSON answer of the consoles
@@ -33,6 +33,9 @@ type fakeHAC struct {
 func (h *fakeHAC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	aspect, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	w.Header().Set("Content-Type", "text/html")
+	if h.status[aspect] == -1 {
+		panic(http.ErrAbortHandler)
+	}
 	if code := h.status[aspect]; code != 0 {
 		w.WriteHeader(code)
 		fmt.Fprint(w, "<html>error page</html>")
@@ -114,6 +117,11 @@ func TestMCPFailureReasons(t *testing.T) {
 		{"a write misses the closed storefront", &fakeHAC{status: map[string]int{"storefront": 403}}, "prop_set",
 			map[string]any{"properties": map[string]any{"a": "1"}}, true,
 			[]string{"[backoffice-1] a = 1\n", "error: hcs_platform_storefront/storefront-1: ", "HTTP 403, closed by the IP filter"}},
+		{"no connection to api", &fakeHAC{status: map[string]int{"api": -1}, answer: started}, "uptime", nil, false,
+			[]string{"[backoffice-1] started=2025", "[storefront-1] started=2025", "warning: hcs_platform_api/api-1: no connection: ", "EOF, skipped\n"}},
+		{"a write without a connection to api", &fakeHAC{status: map[string]int{"api": -1}}, "prop_set",
+			map[string]any{"properties": map[string]any{"a": "1"}}, true,
+			[]string{"[backoffice-1] a = 1\n", "error: hcs_platform_api/api-1: no connection: "}},
 		{"empty property", props(`[[["a.b",""]]]`), "prop_get", map[string]any{"keys": []string{"a.b"}}, false,
 			[]string{"[backoffice-1] a.b = \n"}},
 		{"no such property", props(`[[],[["a.c","1"]]]`), "prop_get", map[string]any{"keys": []string{"a.b", "a.c"}}, false,

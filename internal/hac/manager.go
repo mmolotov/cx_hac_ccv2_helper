@@ -116,8 +116,9 @@ func dial(t *Target, debug bool) (*Client, error) {
 
 // ExecuteAll logs in to all targets at once, because the logins take most of the time, then calls fn on them one by
 // one: a script that commits must not run on two nodes at a time. The error names every failed target with its
-// reason. A target without HAC or closed by its IP filter is only a warning if another target worked: with every
-// aspect selected that is expected. A write still fails on the filter: the node is there and did not get the change.
+// reason. A target without HAC is only a warning if another target worked: with every aspect selected that is
+// expected. The same goes for one closed by its IP filter or without a connection, but not for a write: the node is
+// there and did not get the change.
 func ExecuteAll(targets []Target, debug, writes bool, fn func(*Client, Target) error) (warnings []string, err error) {
 	dialed, clients, errs := slices.Clone(targets), make([]*Client, len(targets)), make([]error, len(targets))
 	spinner, _ := pterm.DefaultSpinner.Start(fmt.Sprintf("Logging in to HAC on %d node(s)...", len(targets)))
@@ -137,7 +138,7 @@ func ExecuteAll(targets []Target, debug, writes bool, fn func(*Client, Target) e
 			}
 			err = fn(clients[i], t)
 		}
-		if errors.Is(err, ErrNoHAC) || !writes && errors.Is(err, ErrIPFilter) {
+		if errors.Is(err, ErrNoHAC) || !writes && (errors.Is(err, ErrIPFilter) || errors.Is(err, ErrNoConnection)) {
 			skipped = append(skipped, fmt.Errorf("%s: %w", t.Tag, err))
 		} else if err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", t.Tag, err))
