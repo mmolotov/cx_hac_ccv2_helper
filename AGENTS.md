@@ -40,6 +40,8 @@ list commands in its `tools.allowed`, that denies all the others. Keep this file
   in the working directory is still used if present. It holds `credentials.enc` and `sessions/*.json`
   (live portal cookies). Never read, print or copy these; the harness blocks it.
   `HAC_VAULT_PASSWORD_CMD` (a shell command printing the master password) replaces the vault prompt.
+  `prop get` prints the values of secrets too, only `hac mcp` hides them: do not read such keys, nor use a mask that
+  can match them.
 - **State-changing commands:** `groovy --commit`, `prop set`, `loglevel`, `cache clear`, `auth`,
   `config setup/refresh/remove` hit real environments or delete local data — ask before running. Environments `p*` are production:
   the state-changing ones prompt for confirmation there, which fails without a TTY — add `--yes` only after
@@ -121,9 +123,9 @@ internal/
     loglevel.go       — ChangeLogLevel: POST /platform/log4j/changeLevel (form-encoded)
     cache.go          — ClearRegionCache: POST /monitoring/cache/regionCache/clear
     manager.go        — Target, ResolveTargetsDirect, ResolveTargetsCCV2, DialTarget (sets the Target to the node that
-                        answered: ROUTE cookie; an explicit --node must match), ExecuteAll (error = reason per
-                        target; one without HAC is a warning if another one worked, for reads also one closed by
-                        its IP filter)
+                        answered: ROUTE cookie; an explicit --node must match), ExecuteAll (all logins at once, then
+                        fn on the targets one by one; error = reason per target; one without HAC is a warning if
+                        another one worked, for reads also one closed by its IP filter)
   portal/
     client.go         — PortalClient: http.Client + cookiejar + TLS skip verify
     auth.go           — IAS OAuth2 SSO flow; goquery HTML parsing

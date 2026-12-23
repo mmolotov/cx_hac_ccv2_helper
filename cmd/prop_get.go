@@ -54,36 +54,39 @@ func isSecret(key, value string) bool {
 	return err != nil && value != "" && (secretKey.MatchString(key) || secretValue.MatchString(value))
 }
 
-// propGetScript returns the [key, value] pairs that exist, as JSON. A key is looked up first: getString returns
-// "" for a missing one, the same as for an empty value.
-func propGetScript(key string) string {
-	found := "[" + groovyQuote(key) + "].findAll { c.containsKey(it) }"
-	if strings.Contains(key, "*") {
-		mask := "(?i)" + strings.ReplaceAll(regexp.QuoteMeta(key), `\*`, ".*")
-		found = "c.getKeys().findAll { it ==~ " + groovyQuote(mask) + " }.sort()"
+// propGetScript reads all keys at once: a list per key, as JSON, with the [key, value] pairs that exist. A key is
+// looked up first: getString returns "" for a missing one, the same as for an empty value.
+func propGetScript(keys []string) string {
+	found := make([]string, len(keys))
+	for i, key := range keys {
+		found[i] = "[" + groovyQuote(key) + "].findAll { c.containsKey(it) }"
+		if strings.Contains(key, "*") {
+			mask := "(?i)" + strings.ReplaceAll(regexp.QuoteMeta(key), `\*`, ".*")
+			found[i] = "c.getKeys().findAll { it ==~ " + groovyQuote(mask) + " }.sort()"
+		}
 	}
-	return fmt.Sprintf("def c = configurationService.getConfiguration(); "+
-		"groovy.json.JsonOutput.toJson(%s.take(%d).collect { [it, c.getString(it)] })", found, maxProps+1)
+	return fmt.Sprintf("def c = configurationService.getConfiguration(); groovy.json.JsonOutput.toJson([%s]"+
+		".collect { it.take(%d).collect { [it, c.getString(it)] } })", strings.Join(found, ", "), maxProps+1)
 }
 
 func execPropGet(client *hac.Client, out io.Writer, keys []string, hideSecrets bool) error {
-	for _, key := range keys {
-		spinner, _ := pterm.DefaultSpinner.Start(fmt.Sprintf("Reading %s...", key))
-		result, err := client.ExecuteScript(hac.ScriptRequest{Script: propGetScript(key)})
-		if err == nil {
-			err = result.Err()
-		}
-		var props [][2]string
-		if err == nil {
-			err = json.Unmarshal([]byte(result.ExecutionResult), &props)
-		}
-		if err != nil {
-			spinner.Fail(key)
-			return err
-		}
-		spinner.Success(key)
+	spinner, _ := pterm.DefaultSpinner.Start("Reading properties...")
+	result, err := client.ExecuteScript(hac.ScriptRequest{Script: propGetScript(keys)})
+	if err == nil {
+		err = result.Err()
+	}
+	var found [][][2]string
+	if err == nil {
+		err = json.Unmarshal([]byte(result.ExecutionResult), &found)
+	}
+	if err != nil {
+		spinner.Fail("Reading properties failed")
+		return err
+	}
+	spinner.Success("Properties read")
+	for i, props := range found {
 		if len(props) == 0 {
-			fmt.Fprintf(out, "%s = (not set)\n", key)
+			fmt.Fprintf(out, "%s = (not set)\n", keys[i])
 		}
 		for _, p := range props[:min(len(props), maxProps)] {
 			if hideSecrets && isSecret(p[0], p[1]) {
@@ -92,7 +95,7 @@ func execPropGet(client *hac.Client, out io.Writer, keys []string, hideSecrets b
 			fmt.Fprintf(out, "%s = %s\n", p[0], p[1])
 		}
 		if len(props) > maxProps {
-			fmt.Fprintf(out, "(more than %d properties match %s: narrow the mask)\n", maxProps, key)
+			fmt.Fprintf(out, "(more than %d properties match %s: narrow the mask)\n", maxProps, keys[i])
 		}
 	}
 	return nil

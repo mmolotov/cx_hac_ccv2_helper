@@ -6,15 +6,11 @@ import (
 )
 
 func TestPropGetScript(t *testing.T) {
-	for key, want := range map[string]string{
-		"mail.from":   `toJson(['mail.from'].findAll { c.containsKey(it) }.take(201)`,
-		"it's":        `['it\'s']`,
-		"mail.*.port": `toJson(c.getKeys().findAll { it ==~ '(?i)mail\\..*\\.port' }.sort().take(201)`,
-		"'*":          `it ==~ '(?i)\'.*'`,
-	} {
-		if got := propGetScript(key); !strings.Contains(got, want) {
-			t.Errorf("propGetScript(%q) = %s, want %s in it", key, got, want)
-		}
+	got := propGetScript([]string{"mail.from", "it's", "mail.*.port", "'*"})
+	want := `toJson([['mail.from'].findAll { c.containsKey(it) }, ['it\'s'].findAll { c.containsKey(it) }, ` +
+		`c.getKeys().findAll { it ==~ '(?i)mail\\..*\\.port' }.sort(), c.getKeys().findAll { it ==~ '(?i)\'.*' }.sort()].collect {`
+	if !strings.Contains(got, want) {
+		t.Errorf("got  %s\nwant %s in it", got, want)
 	}
 }
 

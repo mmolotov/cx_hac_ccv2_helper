@@ -364,10 +364,11 @@ the node, e.g. `[backoffice-7d9f8c-abcde] mail.smtp.server = …`, so saved outp
 With one target (`--node`, or an aspect with one replica) the output is unprefixed; only `uptime` always names
 the node.
 
-A failed target does not stop the others: the command goes on, then names every failed node with its reason
-and exits with an error. An aspect without HAC (HTTP 404, typical for `api`) is only a warning, as long as
-another target worked. The same goes for an aspect closed by its IP filter (HTTP 403), except for commands that
-change state: those report it as an error, because its nodes did not get the change.
+With several targets, `hac` logs in to all of them at once and then runs the command on them one by one. A failed
+target does not stop the others: the command goes on, then names every failed node with its reason and exits with an
+error. An aspect without HAC (HTTP 404, typical for `api`) is only a warning, as long as another target worked. The
+same goes for an aspect closed by its IP filter (HTTP 403), except for commands that change state: those report it as
+an error, because its nodes did not get the change.
 
 *Production guard.* State-changing commands — `prop set`, `loglevel`, `cache clear`, `groovy --commit` —
 ask for confirmation when the environment code starts with `p`. Pass `-y, --yes` to skip it
@@ -679,7 +680,8 @@ how to store the password. If the client does not find `hac` on its `PATH`, give
   `$HAC_ENVIRONMENT` or `d1`.
 * `prop_get` hides values that look like secrets, judging by the key (`password`, `token`, `apiKey`...) or the value
   (a connection string with `AccountKey=`): the agent gets `(hidden)`, `hac prop get` shows the value to you. This
-  only keeps secrets out of the conversation by accident. It is no protection: the agent can still run Groovy.
+  only keeps a secret from slipping into the conversation. It is no protection: the agent can still read it with
+  `groovy`.
 * `deployed` uses the portal session of `hac auth login`. The server cannot log in itself, because the one-time
   code needs a terminal: when the session is over, the agent asks you to run `hac auth login`.
 * When a session starts, the agent is told which environments and aspects are configured, so it does not try

@@ -14,6 +14,7 @@ Rules:
 - Prefer ORDER BY on indexed fields; always keep the result bounded (use --max-count)
 - For raw SQL use the --sql flag (table names like `products`, columns like `p_code`)
 - For a plain count prefer `hac count <Type> --where "..."`
+- For cron jobs (status, last run, triggers, next run) prefer `hac cronjobs -c|-j|-b <code> [--like]`
 
 Provide:
 1. The FlexibleSearch query

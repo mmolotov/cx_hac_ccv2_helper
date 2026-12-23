@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestLoginStatus(t *testing.T) {
@@ -95,5 +97,34 @@ func TestExecuteAll(t *testing.T) {
 	}
 	if w, err := run(api, sf); w != "" || !strings.HasPrefix(err, "sf: boom\napi: no HAC at") {
 		t.Errorf("nothing worked: warnings %q, err %s", w, err)
+	}
+}
+
+// The logins do not wait for each other; the calls keep the order of the targets.
+func TestExecuteAllLogsInAtOnce(t *testing.T) {
+	var logins atomic.Int32
+	all := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/login") {
+			return
+		}
+		if logins.Add(1) == 3 {
+			close(all)
+		}
+		select {
+		case <-all:
+		case <-time.After(5 * time.Second):
+			t.Error("a login waits for the others")
+		}
+	}))
+	defer srv.Close()
+	var order []string
+	_, err := ExecuteAll([]Target{{Tag: "a", URL: srv.URL}, {Tag: "b", URL: srv.URL}, {Tag: "c", URL: srv.URL}}, false, true,
+		func(_ *Client, t Target) error {
+			order = append(order, t.Tag)
+			return nil
+		})
+	if err != nil || strings.Join(order, "") != "abc" {
+		t.Errorf("order %v, err %v", order, err)
 	}
 }
