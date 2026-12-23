@@ -56,8 +56,8 @@ func runCount(_ *cobra.Command, args []string) error {
 	}
 
 	if len(result.Results) > 0 && len(result.Results[0]) > 0 {
-		count := valueToString(result.Results[0][0])
-		spinner.Success(fmt.Sprintf("%s: %s", typeCode, count))
+		spinner.Success(typeCode + " counted")
+		fmt.Println(valueToString(result.Results[0][0]))
 	} else {
 		spinner.Warning("No result returned")
 	}
