@@ -16,11 +16,12 @@ var (
 	uptimeFormat string
 )
 
-const uptimeScript = `java.lang.management.ManagementFactory.getRuntimeMXBean().getStartTime()`
+const uptimeScript = `"${java.lang.management.ManagementFactory.getRuntimeMXBean().getStartTime()} ` +
+	`${configurationService.getConfiguration().getString('build.version', '')}"`
 
 var uptimeCmd = &cobra.Command{
 	Use:   "uptime",
-	Short: "Show node start time and uptime via HAC Groovy console",
+	Short: "Show node start time, uptime and build version via HAC Groovy console",
 	Example: `  hac uptime
   hac uptime --format timestamp
   hac uptime -a backoffice -a api
@@ -54,7 +55,7 @@ func execUptime(client *hac.Client, w io.Writer, format string) error {
 		return err
 	}
 
-	raw := strings.TrimSpace(result.ExecutionResult)
+	raw, build, _ := strings.Cut(strings.TrimSpace(result.ExecutionResult), " ")
 	ms, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil {
 		return fmt.Errorf("unexpected start time value %q: %w", raw, err)
@@ -62,13 +63,11 @@ func execUptime(client *hac.Client, w io.Writer, format string) error {
 
 	startTime := time.UnixMilli(ms)
 	uptime := time.Since(startTime).Truncate(time.Second)
-
-	switch format {
-	case "timestamp":
-		fmt.Fprintf(w, "started=%d  uptime=%s\n", ms, formatDuration(uptime))
-	default:
-		fmt.Fprintf(w, "started=%s  uptime=%s\n", startTime.Format(time.RFC3339), formatDuration(uptime))
+	started := raw
+	if format != "timestamp" {
+		started = startTime.Format(time.RFC3339)
 	}
+	fmt.Fprintf(w, "started=%s  uptime=%s  build=%s\n", started, formatDuration(uptime), build)
 	return nil
 }
 

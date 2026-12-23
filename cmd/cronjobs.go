@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/hac"
 	"github.com/pterm/pterm"
@@ -18,20 +20,23 @@ var (
 	cronJobsOut      queryOutput
 )
 
+// One row per trigger. shortcut: a trigger set on the job itself is not shown, join {t.job} too if someone uses them.
 const cronJobsQueryTemplate = `SELECT {j.code} as job, {cj.code} as cron_job, {cj.pk} as pk, {status.code} as status,` +
 	` {result.code} as result, {cj.startTime} as start_time, {cj.endTime} as end_time,` +
-	` datediff(second, {cj.startTime}, {cj.endTime}) as duration_sec` +
+	` datediff(second, {cj.startTime}, {cj.endTime}) as duration_sec, {cj.active} as active,` +
+	` {t.cronExpression} as cron_expression, {t.active} as trigger_active, {t.activationTime} as next_run` +
 	` FROM {job as j` +
 	` JOIN cronjob as cj ON {cj.job}={j.pk}` +
 	` LEFT JOIN servicelayerjob as sj ON {j.pk}={sj.pk}` +
 	` LEFT JOIN CronJobStatus as status ON {cj.status}={status.pk}` +
-	` LEFT JOIN CronJobResult as result ON {cj.result}={result.pk}}` +
+	` LEFT JOIN CronJobResult as result ON {cj.result}={result.pk}` +
+	` LEFT JOIN Trigger as t ON {t.cronJob}={cj.pk}}` +
 	` WHERE %s` +
 	` ORDER BY {cj.startTime} DESC, {cj.code}`
 
 var cronJobsCmd = &cobra.Command{
 	Use:   "cronjobs",
-	Short: "Show CronJob execution statistics via FlexibleSearch",
+	Short: "Show the last run and the triggers of CronJobs via FlexibleSearch",
 	Example: `  hac cronjobs --cronjob myBackofficeJob
   hac cronjobs --job myJob --like
   hac cronjobs --bean myBean -f csv`,
@@ -58,23 +63,28 @@ func buildCronJobsCondition(field, value string, like bool) string {
 	return fmt.Sprintf("%s = '%s'", field, value)
 }
 
+// cronJobsQuery needs at least one filter; several must all match.
+func cronJobsQuery(cronJob, job, bean string, like bool) (string, error) {
+	var where []string
+	for _, f := range [][2]string{{"{cj.code}", cronJob}, {"{j.code}", job}, {"{sj.springId}", bean}} {
+		if f[1] != "" {
+			where = append(where, buildCronJobsCondition(f[0], f[1], like))
+		}
+	}
+	if where == nil {
+		return "", errors.New("one of cronjob, job or bean is required")
+	}
+	return fmt.Sprintf(cronJobsQueryTemplate, strings.Join(where, " AND ")), nil
+}
+
 func runCronJobs(_ *cobra.Command, _ []string) error {
 	if err := cronJobsOut.resolve(); err != nil {
 		return err
 	}
-	var field, value string
-	switch {
-	case cronJobsCronJob != "":
-		field, value = "{cj.code}", cronJobsCronJob
-	case cronJobsJob != "":
-		field, value = "{j.code}", cronJobsJob
-	case cronJobsBean != "":
-		field, value = "{sj.springId}", cronJobsBean
-	default:
-		return fmt.Errorf("one of --cronjob, --job, or --bean is required")
+	query, err := cronJobsQuery(cronJobsCronJob, cronJobsJob, cronJobsBean, cronJobsLike)
+	if err != nil {
+		return err
 	}
-
-	query := fmt.Sprintf(cronJobsQueryTemplate, buildCronJobsCondition(field, value, cronJobsLike))
 
 	client, err := newHACClient(cronJobsOpts)
 	if err != nil {

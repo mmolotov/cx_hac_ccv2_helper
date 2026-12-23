@@ -54,7 +54,7 @@ func TestMCPToolsListed(t *testing.T) {
 			t.Errorf("%s: no environment in input schema", tool.Name)
 		}
 	}
-	if got := strings.Join(names, ","); got != "deployed,flexsearch,groovy,loglevel,prop_get,prop_set,uptime" {
+	if got := strings.Join(names, ","); got != "cronjobs,deployed,flexsearch,groovy,loglevel,prop_get,prop_set,uptime" {
 		t.Errorf("tools = %s", got)
 	}
 }
@@ -84,6 +84,7 @@ func TestMCPConfirmation(t *testing.T) {
 	}{
 		{"prod read, no elicitation", nil, "flexsearch", map[string]any{"environment": "p1", "query": "SELECT {PK} FROM {Product}"}, "elicitation"},
 		{"prod read, declined", decline, "uptime", map[string]any{"environment": "p1"}, "did not confirm"},
+		{"prod cron jobs, declined", decline, "cronjobs", map[string]any{"environment": "p1", "cronjob": "cj1"}, "did not confirm"},
 		{"commit, declined", decline, "groovy", map[string]any{"environment": "d1", "script": "1", "commit": true}, "did not confirm"},
 		{"prop_set on d1, declined", decline, "prop_set", map[string]any{"properties": map[string]any{"a": "1"}}, "did not confirm"},
 		{"loglevel, bad level", decline, "loglevel", map[string]any{"loggers": map[string]any{"x": "LOUD"}}, "invalid log level"},
