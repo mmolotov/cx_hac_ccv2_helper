@@ -25,6 +25,9 @@ var ErrNoHAC = errors.New("no HAC")
 // says nothing about the VPN.
 var ErrIPFilter = errors.New("HTTP 403, closed by the IP filter of this aspect (the VPN is off or not on its list)")
 
+// ErrNoConnection means the endpoint gives no HTTP answer at all: DNS, TCP or TLS fails.
+var ErrNoConnection = errors.New("no connection")
+
 // Client is an authenticated HAC HTTP client.
 type Client struct {
 	http    *http.Client
@@ -82,7 +85,7 @@ func (c *Client) Login(username, password string) error {
 	// Fetch login page to obtain CSRF token.
 	resp, err := c.http.Get(c.baseURL + "/login")
 	if err != nil {
-		return fmt.Errorf("fetching login page: %w", err)
+		return fmt.Errorf("%w: %w", ErrNoConnection, err)
 	}
 	defer resp.Body.Close()
 	switch code := resp.StatusCode; {

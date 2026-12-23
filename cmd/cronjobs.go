@@ -24,7 +24,8 @@ var (
 const cronJobsQueryTemplate = `SELECT {j.code} as job, {cj.code} as cron_job, {cj.pk} as pk, {status.code} as status,` +
 	` {result.code} as result, {cj.startTime} as start_time, {cj.endTime} as end_time,` +
 	` datediff(second, {cj.startTime}, {cj.endTime}) as duration_sec, {cj.active} as active,` +
-	` {t.cronExpression} as cron_expression, {t.active} as trigger_active, {t.activationTime} as next_run` +
+	` {t.cronExpression} as cron_expression, {t.active} as trigger_active,` +
+	` CASE WHEN {cj.active} = 1 AND {t.active} = 1 THEN {t.activationTime} END as next_run` + // the date stays when either is off
 	` FROM {job as j` +
 	` JOIN cronjob as cj ON {cj.job}={j.pk}` +
 	` LEFT JOIN servicelayerjob as sj ON {j.pk}={sj.pk}` +

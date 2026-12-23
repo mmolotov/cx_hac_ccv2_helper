@@ -367,8 +367,8 @@ the node.
 With several targets, `hac` logs in to all of them at once and then runs the command on them one by one. A failed
 target does not stop the others: the command goes on, then names every failed node with its reason and exits with an
 error. An aspect without HAC (HTTP 404, typical for `api`) is only a warning, as long as another target worked. The
-same goes for an aspect closed by its IP filter (HTTP 403), except for commands that change state: those report it as
-an error, because its nodes did not get the change.
+same goes for an aspect that is closed by its IP filter (HTTP 403) or does not accept the connection, except for
+commands that change state: those report it as an error, because its nodes did not get the change.
 
 *Production guard.* State-changing commands — `prop set`, `loglevel`, `cache clear`, `groovy --commit` —
 ask for confirmation when the environment code starts with `p`. Pass `-y, --yes` to skip it
@@ -585,6 +585,7 @@ Columns returned: `job`, `cron_job`, `pk`, `status`, `result`, `start_time`, `en
 
 A CronJob with several triggers has a row for each of them. Without a trigger the last three columns are empty. If
 only `cron_expression` is empty, the trigger runs at an interval or a time of day instead: `next_run` shows when.
+`next_run` is also empty when the trigger or the CronJob is not active, because then it does not run.
 
 ==== uptime
 

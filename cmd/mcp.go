@@ -63,8 +63,8 @@ func mcpInstructions() string {
 			strings.Join(slices.Sorted(maps.Keys(sub.Environments[code].Aspects)), ", "))
 	}
 	b.WriteString("This S-user has no access to any other environment. That is normal: do not try them.\n" +
-		"HAC needs the VPN: if every aspect answers HTTP 403, ask the user to check it, do not retry. " +
-		"If another aspect answers, the VPN is fine and the IP filter of that one is closed.\n" +
+		"HAC needs the VPN: if no aspect can be reached (HTTP 403, no connection), ask the user to check it, do not " +
+		"retry. If another aspect answers, the VPN is fine and that one is closed to us.\n" +
 		"One call covers one environment: to compare environments, send a call for each of them in parallel.\n")
 	return b.String()
 }
@@ -91,8 +91,9 @@ func newMCPServer() *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "cronjobs",
 		Description: "Find cron jobs by CronJob code, Job code or Spring bean: status, result, last start and end, active, " +
-			"and one row per trigger with its cron expression, active and next run. A trigger without a cron expression " +
-			"runs at an interval or a time of day (the relative, day, hour, minute and second of Trigger). " +
+			"and one row per trigger with its cron expression, active and next run (null if the trigger or the cron job is " +
+			"off: it will not run). A trigger without a cron expression runs at an interval or a time of day (the relative, " +
+			"day, hour, minute and second of Trigger). " +
 			"Production (p*) needs the user's confirmation.",
 		Annotations: readOnly,
 	}, mcpCronJobs)

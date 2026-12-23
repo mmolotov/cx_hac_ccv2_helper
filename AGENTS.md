@@ -114,7 +114,8 @@ internal/
                         ResolveAspectCodes, ResolveHACCreds, ResolveAspects
     vault.go          — AES-256-GCM + Argon2id credentials.enc
   hac/
-    client.go         — HAC HTTP client: Login (Spring Security + CSRF; ErrNoHAC on 404, ErrIPFilter on 403), refreshCSRF, SetRoute;
+    client.go         — HAC HTTP client: Login (Spring Security + CSRF; ErrNoHAC on 404, ErrIPFilter on 403,
+                        ErrNoConnection), refreshCSRF, SetRoute;
                         post()/postJSON(): every endpoint goes through them (CSRF, debug log, status and login page → error)
     flexsearch.go     — ExecuteFlexSearch, ExecuteSQL; response key = "resultList"; error text = exception.message
     groovy.go         — ExecuteScript → ScriptResult{ExecutionResult, OutputText, StacktraceText}, Err() = message + script line
@@ -125,7 +126,7 @@ internal/
     manager.go        — Target, ResolveTargetsDirect, ResolveTargetsCCV2, DialTarget (sets the Target to the node that
                         answered: ROUTE cookie; an explicit --node must match), ExecuteAll (all logins at once, then
                         fn on the targets one by one; error = reason per target; one without HAC is a warning if
-                        another one worked, for reads also one closed by its IP filter)
+                        another one worked, for reads also one closed by its IP filter or without a connection)
   portal/
     client.go         — PortalClient: http.Client + cookiejar + TLS skip verify
     auth.go           — IAS OAuth2 SSO flow; goquery HTML parsing
