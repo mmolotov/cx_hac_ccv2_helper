@@ -691,6 +691,8 @@ how to store the password. If the client does not find `hac` on its `PATH`, give
   `groovy`.
 * `deployed` uses the portal session of `hac auth login`. The server cannot log in itself, because the one-time
   code needs a terminal: when the session is over, the agent asks you to run `hac auth login`.
+* If no HAC login is saved for an environment, the agent asks you to run `hac credentials edit`. The server reads the
+  vault for every call, so it needs no restart afterwards.
 * When a session starts, the agent is told which environments and aspects are configured, so it does not try
   one your S-user has no access to.
 
