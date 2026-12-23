@@ -46,7 +46,8 @@ cmd/
   run_hac.go          — Shared HAC target resolution:
                           HACRunOpts struct, addHACFlags(), addWriteFlags(), runOnHAC()/runOnHACTo(w),
                           newHACClient(), resolveHACTargets(), aspectsForNode(), confirmProduction(),
-                          vaultMasterPassword() ($HAC_VAULT_PASSWORD_CMD or prompt), loadVault(), warnIfStale()
+                          vaultMasterPassword() ($HAC_VAULT_PASSWORD_CMD or prompt), loadVault(),
+                          selectAspects() (checks -p/-s/-e/-a/--node before any prompt), environmentOf()
   completion.go       — shell completion of -p/-s/-e/-a values from project YAML
   auth.go             — auth login/logout
   config.go           — configCmd root (setup of hac itself — not SAP properties)
@@ -77,7 +78,8 @@ cmd/
                           formatDuration()
   mcp.go              — hac mcp: stdio MCP server (go-sdk) for one -p/-s; tools flexsearch, groovy, prop_get,
                         uptime, prop_set, loglevel, deployed; mcpConfirm() asks via elicitation (multi round-trip input
-                        request) before any p* HAC call, groovy commit, prop_set, loglevel; fails closed.
+                        request) before any p* HAC call, groovy commit, prop_set, loglevel; fails closed; a wrong
+                        target fails before the question. mcpInstructions(): environments, VPN from the config.
                         Sets portalLoginDisabled: no OTP without a terminal, the error says to run auth login
   escape.go           — escapeSQLString, groovyQuote, validateTypeCode, validateLocale
 
@@ -91,13 +93,17 @@ internal/
                         ResolveAspectCodes, ResolveHACCreds, ResolveAspects
     vault.go          — AES-256-GCM + Argon2id credentials.enc
   hac/
-    client.go         — HAC HTTP client: Login (Spring Security + CSRF), refreshCSRF, SetRoute
-    flexsearch.go     — ExecuteFlexSearch, ExecuteSQL; response key = "resultList"
-    groovy.go         — ExecuteScript → ScriptResult{ExecutionResult, OutputText, StacktraceText}
+    client.go         — HAC HTTP client: Login (Spring Security + CSRF; ErrNoHAC on 404), refreshCSRF, SetRoute;
+                        post()/postJSON(): every endpoint goes through them (CSRF, debug log, status and login page → error)
+    flexsearch.go     — ExecuteFlexSearch, ExecuteSQL; response key = "resultList"; error text = exception.message
+    groovy.go         — ExecuteScript → ScriptResult{ExecutionResult, OutputText, StacktraceText}, Err() = message + script line
+                        (Commerce 2211 sends no stack trace: a runtime error has no line there)
     configstore.go    — SetConfigProperty: POST /platform/configstore (form-encoded key/val)
     loglevel.go       — ChangeLogLevel: POST /platform/log4j/changeLevel (form-encoded)
     cache.go          — ClearRegionCache: POST /monitoring/cache/regionCache/clear
-    manager.go        — Target, ResolveTargetsDirect, ResolveTargetsCCV2, DialTarget, ExecuteAll
+    manager.go        — Target, ResolveTargetsDirect, ResolveTargetsCCV2, DialTarget (sets the Target to the node that
+                        answered: ROUTE cookie; an explicit --node must match), ExecuteAll (error = reason per
+                        target; a target without HAC is a warning if another one worked)
   portal/
     client.go         — PortalClient: http.Client + cookiejar + TLS skip verify
     auth.go           — IAS OAuth2 SSO flow; goquery HTML parsing
@@ -147,6 +153,7 @@ then resolves HAC credentials and expands aspects → targets. Handles both `dir
 - `HACPath string` — `--hac-path`, default `"/hac"`
 - `Node string` — `--node`: pin to a cluster node via ROUTE cookie; the aspect is the one whose `Routes` list it
 - `OneNode bool` — keep one replica per aspect (first route, as single-target commands); groovy sets it unless `--all-nodes`
+- `Label bool` — prefix the output with the node even when there is one target (uptime)
 - `Writes bool` / `Yes bool` — set by `addWriteFlags`; groovy sets `Writes = --commit` at run time
 
 ### Config Model Hierarchy
@@ -156,7 +163,9 @@ then resolves HAC credentials and expands aspects → targets. Handles both `dir
 - **direct** project: `HACURL + HACUser` in ProjectConfig; `HACPassword` in vault
 - **ccv2** project: subscriptions map; `SubCreds{SAPLogin/Password, DefaultHACLogin/Password, Environments map[string]EnvCreds}`
 - HAC creds fallback: `Environments[envCode]` → `DefaultHACLogin/Password`
-- `Routes` = READY replica names (ROUTE cookie values for node pinning)
+- `Routes` = READY replica names (ROUTE cookie values for node pinning) at the last refresh. Every deployment renames
+  them; the balancer then picks a node itself, so `runOnHACTo` runs once per node that answered and warns
+- An environment missing in the config is normal: an S-user may have access to some only (`environmentOf`)
 
 ### IAS OAuth2 Flow (`internal/portal/auth.go`)
 
@@ -227,6 +236,8 @@ Prompts read the terminal: when stdin is piped, `ui.attachTTY` dups `/dev/tty` o
 Print data with `fmt` to stdout, never with `pterm`. In multi-target commands print to the `out` writer that
 `runOnHAC` passes: with several targets it prefixes every line with `[replica]` (`prefixWriter`), so output
 saved to a file still says which node it came from; with one target it is plain stdout.
+Under `hac mcp` pterm output is off: anything the agent has to know (a skipped node, a newer deployment) must be
+returned as a warning or an error (`runOnHACTo`, `deployedResult`), not printed.
 
 ### Adding New HAC Commands
 

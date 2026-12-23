@@ -10,8 +10,8 @@ Follow the checklist in order; do not skip steps.
    - multi-target (runs on every aspect/node): `cmd/loglevel.go`, `cmd/cache.go`, `cmd/uptime.go`
    - single-target query: `cmd/count.go`, `cmd/cronjobs.go`
 2. **HAC call** (if a new endpoint is needed) — add `internal/hac/<name>.go` modelled on
-   `internal/hac/configstore.go`: form-encoded POST, `_csrf` in body, `X-CSRF-TOKEN`/`X-XSRF-TOKEN` headers,
-   `c.Debug` logging, non-2xx → error with a trimmed body snippet.
+   `internal/hac/configstore.go`: call `c.post(path, form)` (or `c.postJSON` for a JSON answer), which adds CSRF and
+   debug logging and turns an error status or the login page into an error. Add it to `TestPostFailures`.
 3. **Command** — `cmd/<name>.go`: one `var <name>Opts HACRunOpts`, registered with
    `addHACFlags(cmd, &<name>Opts, allTargets)` (multi-target) or `addHACFlags(cmd, &<name>Opts, defaultAspect)`
    (single-target) — never declare `-e`/`-a`/`--hac-path`/`--node` by hand. If the command changes state,

@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +32,7 @@ var uptimeCmd = &cobra.Command{
 func init() {
 	rootCmd.AddCommand(uptimeCmd)
 	addHACFlags(uptimeCmd, &uptimeOpts, allTargets)
+	uptimeOpts.Label = true // which node it is matters here, also when there is only one
 	uptimeCmd.Flags().StringVarP(&uptimeFormat, "format", "f", "datetime", "start time format: datetime (ISO) or timestamp (ms)")
 }
 
@@ -40,20 +40,18 @@ func runUptime(_ *cobra.Command, _ []string) error {
 	if err := checkFormat(uptimeFormat, "datetime", "timestamp"); err != nil {
 		return err
 	}
-	// uptime labels every line itself, even for one node: which node it is matters here.
-	return runOnHAC(uptimeOpts, func(client *hac.Client, target hac.Target, _ io.Writer) error {
-		return execUptime(client, os.Stdout, target, uptimeFormat)
+	return runOnHAC(uptimeOpts, func(client *hac.Client, _ hac.Target, out io.Writer) error {
+		return execUptime(client, out, uptimeFormat)
 	})
 }
 
-func execUptime(client *hac.Client, w io.Writer, target hac.Target, format string) error {
+func execUptime(client *hac.Client, w io.Writer, format string) error {
 	result, err := client.ExecuteScript(hac.ScriptRequest{Script: uptimeScript})
+	if err == nil {
+		err = result.Err()
+	}
 	if err != nil {
 		return err
-	}
-	if result.HasError() {
-		msg := strings.SplitN(result.StacktraceText, "\n", 2)[0]
-		return fmt.Errorf("%s", msg)
 	}
 
 	raw := strings.TrimSpace(result.ExecutionResult)
@@ -67,9 +65,9 @@ func execUptime(client *hac.Client, w io.Writer, target hac.Target, format strin
 
 	switch format {
 	case "timestamp":
-		fmt.Fprintf(w, "[%s] started=%d  uptime=%s\n", targetLabel(target), ms, formatDuration(uptime))
+		fmt.Fprintf(w, "started=%d  uptime=%s\n", ms, formatDuration(uptime))
 	default:
-		fmt.Fprintf(w, "[%s] started=%s  uptime=%s\n", targetLabel(target), startTime.Format(time.RFC3339), formatDuration(uptime))
+		fmt.Fprintf(w, "started=%s  uptime=%s\n", startTime.Format(time.RFC3339), formatDuration(uptime))
 	}
 	return nil
 }

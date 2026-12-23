@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mmolotov/cx_hac_ccv2_helper/internal/config"
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/hac"
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/portal"
 	"github.com/pterm/pterm"
@@ -53,91 +54,104 @@ func runDeployed(_ *cobra.Command, _ []string) error {
 	if err := deployedOut.resolve(); err != nil {
 		return err
 	}
-	result, err := deployedResult(deployedEnvs)
+	result, warnings, err := deployedResult(deployedEnvs)
 	if err != nil {
 		return err
+	}
+	for _, w := range warnings {
+		pterm.Warning.Println(w)
 	}
 	return deployedOut.write(result)
 }
 
 // deployedResult returns one row per environment of envs ("all" = every one) with what is deployed there.
-func deployedResult(envs []string) (*hac.QueryResult, error) {
+func deployedResult(envs []string) (result *hac.QueryResult, warnings []string, err error) {
 	project, subscription := flagProject, flagSubscription
 	projCfg, err := loadProject(project)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if projCfg.Type == "direct" {
-		return nil, fmt.Errorf("project %q is a direct project — it has no Cloud Portal deployments", project)
+		return nil, nil, fmt.Errorf("project %q is a direct project — it has no Cloud Portal deployments", project)
 	}
 	sub, err := subscriptionOf(projCfg, project, subscription)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if slices.Contains(envs, allTargets) {
 		envs = slices.Sorted(maps.Keys(sub.Environments))
 	}
-	for _, e := range envs {
-		if _, ok := sub.Environments[e]; !ok {
-			return nil, fmt.Errorf("environment %q not found in subscription %q (available: %s)",
-				e, subscription, strings.Join(slices.Sorted(maps.Keys(sub.Environments)), ", "))
-		}
+	envs, warnings = availableEnvs(sub, subscription, envs)
+	if len(envs) == 0 && len(warnings) > 0 {
+		return nil, nil, errors.New(strings.Join(warnings, "\n"))
 	}
 
 	client, err := portalSession(project, subscription, sub.SubscriptionID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	result := &hac.QueryResult{Headers: []string{"env", "build", "name", "commerce", "branch", "revision", "deployed", "by"}}
+	result = &hac.QueryResult{Headers: []string{"env", "build", "name", "commerce", "branch", "revision", "deployed", "by"}}
 	builds := map[string]*portal.BuildInfo{} // one build is often deployed to several environments
 	relogged := false
 	for _, env := range envs {
 		spinner, _ := pterm.DefaultSpinner.Start(fmt.Sprintf("Fetching deployment of %s...", env))
-		row, err := deployedRow(client, sub.SubscriptionID, env, builds)
+		row, rowWarnings, err := deployedRow(client, sub.SubscriptionID, env, builds)
 		if errors.Is(err, portal.ErrSessionExpired) && !relogged {
 			spinner.Warning("Portal session expired, re-authenticating...")
 			relogged = true
 			if err := portalRelogin(client, project, subscription, sub.SubscriptionID); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			row, err = deployedRow(client, sub.SubscriptionID, env, builds)
+			row, rowWarnings, err = deployedRow(client, sub.SubscriptionID, env, builds)
 		}
 		if err != nil {
 			spinner.Fail(env)
-			return nil, fmt.Errorf("%s: %w (run with --debug to see the portal response)", env, err)
+			return nil, nil, fmt.Errorf("%s: %w (run with --debug to see the portal response)", env, err)
 		}
 		spinner.Success(env)
 		if row != nil {
 			result.Results = append(result.Results, row)
 		}
+		warnings = append(warnings, rowWarnings...)
 	}
 	keepPortalSession(client, project, subscription)
-	return result, nil
+	return result, warnings, nil
+}
+
+// availableEnvs splits envs into those of sub and a message for each of the others.
+func availableEnvs(sub config.Subscription, subscription string, envs []string) (available, missing []string) {
+	for _, e := range envs {
+		if _, err := environmentOf(sub, subscription, e); err != nil {
+			missing = append(missing, err.Error())
+		} else {
+			available = append(available, e)
+		}
+	}
+	return available, missing
 }
 
 // deployedRow returns the result row for env, or nil (with a warning) when nothing is deployed there.
-func deployedRow(client *portal.PortalClient, subscriptionID, env string, builds map[string]*portal.BuildInfo) ([]any, error) {
+func deployedRow(client *portal.PortalClient, subscriptionID, env string, builds map[string]*portal.BuildInfo) (row []any, warnings []string, err error) {
 	deps, err := client.GetDeployments(subscriptionID, env, deployedLookback)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	current, newer := currentDeployment(deps)
 	if newer != nil {
-		pterm.Warning.Printf("%s: newer deployment %s of build %s is %s\n", env, newer.Code, newer.BuildCode, newer.Status)
+		warnings = append(warnings, fmt.Sprintf("%s: newer deployment %s of build %s is %s", env, newer.Code, newer.BuildCode, newer.Status))
 	}
 	if current == nil {
-		pterm.Warning.Printf("%s: no DEPLOYED build among the last %d deployments\n", env, len(deps))
-		return nil, nil
+		return nil, append(warnings, fmt.Sprintf("%s: no DEPLOYED build among the last %d deployments", env, len(deps))), nil
 	}
 	b, ok := builds[current.BuildCode]
 	if !ok {
 		if b, err = client.GetBuild(subscriptionID, current.BuildCode); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		builds[current.BuildCode] = b
 	}
-	return []any{env, b.Code, b.Name, b.CommerceVersion(), b.Branch, b.Revision(), current.DeployedTimestamp, current.CreatedBy}, nil
+	return []any{env, b.Code, b.Name, b.CommerceVersion(), b.Branch, b.Revision(), current.DeployedTimestamp, current.CreatedBy}, warnings, nil
 }
 
 // currentDeployment picks the DEPLOYED deployment from deps (newest first) and, if the newest one is

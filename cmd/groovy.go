@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -71,7 +72,7 @@ type namedScript struct {
 // executeScripts runs all scripts sequentially on a single authenticated client.
 func executeScripts(client *hac.Client, out io.Writer, scripts []namedScript, commit bool) error {
 	multiScript := len(scripts) > 1
-	var failed []string
+	var failed []error
 
 	for _, s := range scripts {
 		if multiScript {
@@ -83,45 +84,32 @@ func executeScripts(client *hac.Client, out io.Writer, scripts []namedScript, co
 			Commit: commit,
 		})
 		if err != nil {
-			spinner.Fail(fmt.Sprintf("Request failed: %v", err))
-			if multiScript {
-				failed = append(failed, s.name)
-				continue
-			}
-			return err
-		}
-		if result.HasError() {
+			spinner.Fail("Request failed")
+		} else if err = result.Err(); err != nil {
 			spinner.Fail("Script error")
 		} else {
 			spinner.Success("Done")
 		}
-		if err := printScriptResult(out, result); err != nil {
-			if multiScript {
-				failed = append(failed, s.name)
-			} else {
-				return err
-			}
+		if result != nil {
+			printScriptResult(out, result) // also what a failed script printed before its exception
+		}
+		if err != nil && !multiScript {
+			return err
+		}
+		if err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", s.name, err))
 		}
 	}
-
-	if len(failed) > 0 {
-		return fmt.Errorf("failed scripts: %s", strings.Join(failed, ", "))
-	}
-	return nil
+	return errors.Join(failed...)
 }
 
-func printScriptResult(out io.Writer, result *hac.ScriptResult) error {
+func printScriptResult(out io.Writer, result *hac.ScriptResult) {
 	if result.OutputText != "" {
 		fmt.Fprintln(out, strings.TrimRight(result.OutputText, "\n"))
 	}
 	if result.ExecutionResult != "" && result.ExecutionResult != "null" {
 		fmt.Fprintf(out, "Result: %s\n", result.ExecutionResult) // stdout: it is data, not a log line
 	}
-	if result.HasError() {
-		msg := strings.SplitN(result.StacktraceText, "\n", 2)[0]
-		return fmt.Errorf("%s", msg)
-	}
-	return nil
 }
 
 // resolveScripts determines the script(s) to execute from the CLI arguments.

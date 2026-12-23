@@ -73,15 +73,23 @@ func TestExecuteSQL(t *testing.T) {
 }
 
 func TestExecuteFlexSearchException(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"exceptionStackTrace":"FlexibleSearchException: unknown type Foo"}`))
-	}))
-	defer srv.Close()
-
-	c := newTestClient(srv.URL)
-	_, err := c.ExecuteFlexSearch(QueryRequest{Query: "SELECT {PK} FROM {Foo}", MaxCount: 1})
-	if err == nil || !strings.Contains(err.Error(), "unknown type Foo") {
-		t.Fatalf("expected query error with stack trace, got %v", err)
+	cases := []struct{ name, body, want string }{
+		{"message", `{"exception":{"message":"unknown type Foo"},"exceptionStackTrace":"a\nb"}`, "query error: unknown type Foo"},
+		{"unknown attribute, without the type dump", `{"exception":{"message":"unknown field 'foo' within type Product unless you disable checking , infoMap=TypeInfoMap for type = 1\n   code = Product"}}`,
+			"query error: unknown field 'foo' within type Product unless you disable checking"},
+		{"no message: a few frames", `{"exception":{"message":null},"exceptionStackTrace":"a\nb\nc\nd\ne"}`, "query error (HAC gave no message): a\nb\nc"},
+		{"stack trace only", `{"exceptionStackTrace":"a"}`, "query error (HAC gave no message): a"},
+		{"exception without any text", `{"exception":{}}`, "query error (HAC gave no message): "},
+	}
+	for _, tc := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		_, err := newTestClient(srv.URL).ExecuteFlexSearch(QueryRequest{Query: "SELECT {PK} FROM {Foo}", MaxCount: 1})
+		srv.Close()
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: got %v, want %q", tc.name, err, tc.want)
+		}
 	}
 }
 
