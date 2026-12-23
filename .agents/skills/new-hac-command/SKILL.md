@@ -1,8 +1,9 @@
 ---
+name: new-hac-command
 description: Scaffold a new hac CLI command that talks to HAC, end to end
 argument-hint: <command name> — <what it should do>
 ---
-Add a new hac command: $ARGUMENTS
+Add the hac command the user describes (its name and what it should do).
 
 Follow the checklist in order; do not skip steps.
 
@@ -23,7 +24,7 @@ Follow the checklist in order; do not skip steps.
    `escapeSQLString`, `groovyQuote`, `validateTypeCode`, `validateLocale` from `cmd/escape.go`.
 5. **Tests** — pure helpers in `cmd/<name>_test.go`; HTTP behaviour in `internal/hac/<name>_test.go`
    with `httptest.NewServer` + `newTestClient` (assert method, path, form fields, CSRF header, error path).
-6. **Docs** — add the command to the "Commands Reference" table and file list in `CLAUDE.md`,
+6. **Docs** — add the command to the "Commands Reference" table and file list in `AGENTS.md`,
    to the "HAC Endpoints" table if a new endpoint was added, and a section to `README.adoc`.
 7. **Verify** — `make check` (vet + lint + test) and `make build && ./bin/hac <name> --help`.
 

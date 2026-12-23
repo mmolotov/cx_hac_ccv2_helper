@@ -1,8 +1,9 @@
 ---
+name: flexsearch
 description: Write (and optionally run) a FlexibleSearch query against a HAC environment
 argument-hint: <task description> [-p project] [-e env]
 ---
-Write a FlexibleSearch query for the following task: $ARGUMENTS
+Write a FlexibleSearch query for the task the user describes.
 
 Rules:
 - Use {TypeName} for item types, {field} for attributes
@@ -18,7 +19,7 @@ Provide:
 1. The FlexibleSearch query
 2. A brief explanation of what it does
 3. The command: `./bin/hac flexsearch -p <project> -e <env> "<query>" [-f csv|json] [-o file] [--max-count N]`
-   (subcommand first: permission rules in `.claude/settings.json` match on `./bin/hac <subcommand>`)
+   (subcommand first: the permission rules of the agents match on `./bin/hac <subcommand>`)
 
 If the user gave a project/environment (or asked to run it), build with `make build` if `bin/hac` is missing,
 run the query and summarise the result. FlexibleSearch is read-only, so running it needs no extra confirmation.

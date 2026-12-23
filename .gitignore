@@ -55,7 +55,7 @@ go.work.sum
 .env
 .config
 
-# Claude Code: share commands/skills/settings.json, keep personal settings local
+# Coding agents: the harness is shared (see AGENTS.md), personal settings stay local
 .claude/settings.local.json
 
 /bin/

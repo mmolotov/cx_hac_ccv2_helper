@@ -1,0 +1,46 @@
+# The same policy as the permissions in .claude/settings.json: build, tests and read-only hac commands run without
+# a question, the ones that change something ask. "allow" also means outside the sandbox, which these commands
+# need: Go build cache, local test servers, HAC.
+
+prefix_rule(
+    pattern = ["make", ["build", "test", "race", "cover", "vet", "lint", "check"]],
+    decision = "allow",
+)
+prefix_rule(
+    pattern = ["go", ["build", "test", "vet", "mod"]],
+    decision = "allow",
+)
+prefix_rule(
+    pattern = ["./bin/hac", ["flexsearch", "count", "enumcodes", "cronjobs", "uptime"]],
+    decision = "allow",
+)
+prefix_rule(
+    pattern = ["./bin/hac", "prop", "get"],
+    decision = "allow",
+)
+prefix_rule(
+    pattern = ["./bin/hac", "config", "list"],
+    decision = "allow",
+)
+
+prefix_rule(
+    pattern = ["./bin/hac", ["groovy", "loglevel", "cache", "credentials", "auth"]],
+    decision = "prompt",
+)
+prefix_rule(
+    pattern = ["./bin/hac", "prop", "set"],
+    decision = "prompt",
+)
+prefix_rule(
+    pattern = ["./bin/hac", "config", ["setup", "refresh", "remove"]],
+    decision = "prompt",
+)
+prefix_rule(
+    pattern = ["./bin/hac", "config", "list", "--creds"],
+    decision = "prompt",
+)
+# A rule sees only the first arguments: with a flag in front the subcommand is unknown, so ask.
+prefix_rule(
+    pattern = ["./bin/hac", ["-p", "--project", "-s", "--subscription", "--debug"]],
+    decision = "prompt",
+)
