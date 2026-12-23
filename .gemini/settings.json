@@ -1,0 +1,30 @@
+{
+  "context": {
+    "fileName": ["AGENTS.md", "GEMINI.md"]
+  },
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command|read_file|read_many_files|grep_search",
+        "hooks": [
+          { "name": "deny-secrets", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/deny-secrets.sh" }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "matcher": "write_file|replace",
+        "hooks": [
+          { "name": "gofmt", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/gofmt.sh" }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "hooks": [
+          { "name": "go-test", "type": "command", "command": "$GEMINI_PROJECT_DIR/.agents/hooks/go-test.sh", "timeout": 300000 }
+        ]
+      }
+    ]
+  }
+}

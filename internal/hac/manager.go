@@ -1,6 +1,7 @@
 package hac
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -15,6 +16,7 @@ type Target struct {
 	Login    string
 	Password string
 	Route    string // empty means no node pinning
+	Exact    bool   // Route was asked for by name (--node): no other pod may answer
 }
 
 // ResolveTargetsDirect builds a single Target for a direct project.
@@ -62,14 +64,17 @@ func ResolveTargetsCCV2(
 				Login:    login,
 				Password: password,
 				Route:    route,
+				Exact:    node != "",
 			})
 		}
 	}
 	return targets
 }
 
-// DialTarget creates an authenticated HAC Client for a single Target.
-func DialTarget(t Target, debug bool) (*Client, error) {
+// DialTarget creates an authenticated HAC Client for a single Target. It puts the pod that answered into t.Tag and
+// t.Route: pods get new names on every deployment, and for an unknown name the balancer picks a pod itself and
+// tells which one in the ROUTE cookie.
+func DialTarget(t *Target, debug bool) (*Client, error) {
 	client, err := NewClient(t.URL)
 	if err != nil {
 		return nil, fmt.Errorf("creating HAC client: %w", err)
@@ -88,34 +93,42 @@ func DialTarget(t Target, debug bool) (*Client, error) {
 		spinner.Fail("HAC login failed")
 		return nil, err
 	}
+	if pod := strings.TrimPrefix(client.cookie("ROUTE"), "."); pod != "" && pod != t.Route {
+		if t.Exact {
+			spinner.Fail("Another node answered")
+			return nil, fmt.Errorf("no running node %s, the balancer picked %s: nothing was executed (see 'config refresh')", t.Route, pod)
+		}
+		aspect, _, _ := strings.Cut(t.Tag, "/")
+		t.Tag, t.Route = aspect+"/"+pod, pod
+	}
 	spinner.Success("HAC authenticated")
 	return client, nil
 }
 
-// ExecuteAll dials each target and calls fn. Failed logins and fn errors are
-// collected; if any targets fail, a combined error is returned.
-func ExecuteAll(targets []Target, debug bool, fn func(*Client, Target) error) error {
-	multiTarget := len(targets) > 1
-	var failed []string
-
+// ExecuteAll dials each target and calls fn. The error names every failed target with its reason. A target
+// without HAC is only a warning if another target worked: with every aspect selected that is expected.
+func ExecuteAll(targets []Target, debug bool, fn func(*Client, Target) error) (warnings []string, err error) {
+	var failed, noHAC []error
 	for _, t := range targets {
-		if multiTarget {
+		if len(targets) > 1 {
 			pterm.DefaultSection.Printf("Target: %s\n", t.Tag)
 		}
-		client, err := DialTarget(t, debug)
-		if err != nil {
-			pterm.Error.Printf("Login failed (%s): %v\n", t.Tag, err)
-			failed = append(failed, t.Tag)
-			continue
+		client, err := DialTarget(&t, debug)
+		if err == nil {
+			err = fn(client, t)
 		}
-		if err := fn(client, t); err != nil {
-			pterm.Error.Printf("Execution failed (%s): %v\n", t.Tag, err)
-			failed = append(failed, t.Tag)
+		if errors.Is(err, ErrNoHAC) {
+			noHAC = append(noHAC, fmt.Errorf("%s: %w", t.Tag, err))
+		} else if err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", t.Tag, err))
 		}
 	}
-
-	if len(failed) > 0 {
-		return fmt.Errorf("failed on: %s", strings.Join(failed, ", "))
+	if len(failed)+len(noHAC) == len(targets) {
+		failed = append(failed, noHAC...)
+	} else {
+		for _, e := range noHAC {
+			warnings = append(warnings, e.Error()+", skipped")
+		}
 	}
-	return nil
+	return warnings, errors.Join(failed...)
 }

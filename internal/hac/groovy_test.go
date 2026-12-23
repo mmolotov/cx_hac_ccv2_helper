@@ -38,26 +38,25 @@ func TestExecuteScript(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ExecuteScript(commit=%v): %v", commit, err)
 		}
-		if res.ExecutionResult != "42" || res.OutputText != "hi\n" || res.HasError() {
+		if res.ExecutionResult != "42" || res.OutputText != "hi\n" || res.Err() != nil {
 			t.Errorf("unexpected result %+v", res)
 		}
 	}
 }
 
-func TestExecuteScriptStacktrace(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"stacktraceText":"groovy.lang.MissingPropertyException: foo"}`))
-	}))
-	defer srv.Close()
-
-	c := newTestClient(srv.URL)
-	res, err := c.ExecuteScript(ScriptRequest{Script: "foo"})
-	if err != nil {
-		t.Fatalf("ExecuteScript: %v", err)
+func TestScriptResultErr(t *testing.T) {
+	cases := []struct{ name, stack, want string }{
+		{"message only, as Commerce 2211 sends it", "Script execution has failed [reason: groovy.lang.MissingMethodException: No signature of method: x\nPossible solutions: y]",
+			"Script execution has failed [reason: groovy.lang.MissingMethodException: No signature of method: x\nPossible solutions: y]"},
+		{"runtime error with its line", "java.lang.RuntimeException: boom\n\tat org.codehaus.X.y(X.java:65)\n\tat Script7$_run_closure1.doCall(Script7.groovy:12)\n\tat Script7.run(Script7.groovy:3)\n",
+			"java.lang.RuntimeException: boom (script line 12)"},
+		{"compilation error keeps every line", "MultipleCompilationErrorsException: startup failed:\nScript1.groovy: 3: Unexpected input: '}' @ line 3, column 5.\n   }\n   ^\n\n1 error\n\n\tat org.codehaus.X.y(X.java:292)\n",
+			"MultipleCompilationErrorsException: startup failed:\nScript1.groovy: 3: Unexpected input: '}' @ line 3, column 5.\n   }\n   ^\n\n1 error"},
 	}
-	if !res.HasError() {
-		t.Error("expected HasError() to be true")
+	for _, tc := range cases {
+		if err := (&ScriptResult{StacktraceText: tc.stack}).Err(); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: got %v, want %q", tc.name, err, tc.want)
+		}
 	}
 }
 

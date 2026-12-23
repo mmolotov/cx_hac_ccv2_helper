@@ -79,15 +79,12 @@ func runConfigList(_ *cobra.Command, _ []string) error {
 		}
 		for _, alias := range slices.Sorted(maps.Keys(projCfg.Subscriptions)) {
 			sub := projCfg.Subscriptions[alias]
-			updated, session := "-", "-"
-			if !sub.LastUpdated.IsZero() {
-				updated = sub.LastUpdated.Local().Format("2006-01-02 15:04")
-			}
+			session := "-"
 			if sess, _ := portal.LoadSession(name, alias); sess != nil {
 				session = "until " + sess.ExpiresAt.Local().Format("15:04")
 			}
 			row := fmt.Sprintf("%s\tccv2\t%s\t%s\t%s\t%s", name, alias,
-				strings.Join(slices.Sorted(maps.Keys(sub.Environments)), ","), updated, session)
+				strings.Join(slices.Sorted(maps.Keys(sub.Environments)), ","), refreshedAt(sub), session)
 			if store != nil {
 				row += "\t" + orNotSet(store.Projects[name].Subscriptions[alias].SAPLogin)
 			}
@@ -95,6 +92,14 @@ func runConfigList(_ *cobra.Command, _ []string) error {
 		}
 	}
 	return w.Flush()
+}
+
+// refreshedAt formats the time of the last config refresh, "-" if unknown.
+func refreshedAt(sub config.Subscription) string {
+	if sub.LastUpdated.IsZero() {
+		return "-"
+	}
+	return sub.LastUpdated.Local().Format("2006-01-02 15:04")
 }
 
 func setOrNot(s string) string {

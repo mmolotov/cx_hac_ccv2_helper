@@ -118,8 +118,8 @@ func editCCV2Creds(project string, projCfg *config.ProjectConfig, store *config.
 		if err != nil {
 			return err
 		}
-	} else if _, ok := sub.Environments[envCode]; !ok {
-		return fmt.Errorf("environment %q not found in subscription %q", envCode, subAlias)
+	} else if _, err := environmentOf(sub, subAlias, envCode); err != nil {
+		return err
 	}
 
 	switch {
@@ -322,6 +322,6 @@ func offerHACCheck(target func() (hac.Target, error)) error {
 	if err != nil {
 		return err
 	}
-	_, err = hac.DialTarget(t, flagDebug)
+	_, err = hac.DialTarget(&t, flagDebug)
 	return err
 }

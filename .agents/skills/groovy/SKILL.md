@@ -1,8 +1,9 @@
 ---
+name: groovy
 description: Write (and optionally run) a Groovy script for the HAC scripting console
 argument-hint: <task description> [-p project] [-e env]
 ---
-Write a Groovy script for the SAP Commerce HAC scripting console to accomplish the following: $ARGUMENTS
+Write a Groovy script for the SAP Commerce HAC scripting console that does what the user asks.
 
 Rules:
 - Scripts run in the HAC Groovy console; Spring beans are bound by name

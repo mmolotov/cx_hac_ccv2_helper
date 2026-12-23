@@ -3,7 +3,6 @@ package cmd
 import (
 	"fmt"
 	"io"
-	"strings"
 
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/hac"
 	"github.com/pterm/pterm"
@@ -37,14 +36,12 @@ func execPropGet(client *hac.Client, out io.Writer, keys []string) error {
 		script := fmt.Sprintf("configurationService.getConfiguration().getString(%s)", groovyQuote(key))
 		spinner, _ := pterm.DefaultSpinner.Start(fmt.Sprintf("Reading %s...", key))
 		result, err := client.ExecuteScript(hac.ScriptRequest{Script: script})
-		if err != nil {
-			spinner.Fail(fmt.Sprintf("Request failed: %v", err))
-			return err
+		if err == nil {
+			err = result.Err()
 		}
-		if result.HasError() {
-			spinner.Fail("Script error")
-			msg := strings.SplitN(result.StacktraceText, "\n", 2)[0]
-			return fmt.Errorf("%s", msg)
+		if err != nil {
+			spinner.Fail(key)
+			return err
 		}
 		spinner.Success(key)
 		val := result.ExecutionResult
