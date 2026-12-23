@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/config"
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/hac"
@@ -26,6 +25,7 @@ type HACRunOpts struct {
 	HACPath     string   // e.g. "/hac"
 	Node        string   // optional: pin requests to a specific cluster node (ROUTE cookie)
 	OneNode     bool     // one replica per aspect instead of every replica (groovy without --all-nodes)
+	Label       bool     // prefix every output line with the node even when there is only one (uptime)
 	Writes      bool     // changes state: production (p*) environments need confirmation
 	Yes         bool     // --yes: skip that confirmation
 }
@@ -52,22 +52,41 @@ func addWriteFlags(cmd *cobra.Command, o *HACRunOpts) {
 // Supports both direct and CCV2 project types. fn writes its data to out: stdout, where every line
 // starts with "[node] " when there are several targets, so saved output still shows its source.
 func runOnHAC(opts HACRunOpts, fn func(c *hac.Client, t hac.Target, out io.Writer) error) error {
-	return runOnHACTo(os.Stdout, opts, fn)
+	warnings, err := runOnHACTo(os.Stdout, opts, fn)
+	for _, w := range warnings {
+		pterm.Warning.Println(w)
+	}
+	return err
 }
 
-// runOnHACTo is runOnHAC writing to w instead of stdout (the MCP server returns the output to the agent).
-func runOnHACTo(w io.Writer, opts HACRunOpts, fn func(c *hac.Client, t hac.Target, out io.Writer) error) error {
+// runOnHACTo is runOnHAC writing to w instead of stdout. It returns the warnings, because the MCP server
+// has to pass them to the agent: pterm output is off there.
+func runOnHACTo(w io.Writer, opts HACRunOpts, fn func(c *hac.Client, t hac.Target, out io.Writer) error) (warnings []string, err error) {
 	targets, err := resolveHACTargets(opts)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return hac.ExecuteAll(targets, flagDebug, func(c *hac.Client, t hac.Target) error {
+	done, outdated := map[string]bool{}, false
+	warnings, err = hac.ExecuteAll(targets, flagDebug, func(c *hac.Client, t hac.Target) error {
+		// t names the pod that answered. The config does not have it, or two of its pods ended up here: they are gone.
+		// shortcut: a pod added while the others keep their names goes unnoticed, ask the portal if that ever matters.
+		outdated = outdated || done[t.Tag] || !slices.Contains(targets, t)
+		if done[t.Tag] {
+			return nil
+		}
+		done[t.Tag] = true
 		out := w
-		if len(targets) > 1 {
+		if len(targets) > 1 || opts.Label {
 			out = &prefixWriter{w: w, prefix: []byte("[" + targetLabel(t) + "] ")}
 		}
 		return fn(c, t, out)
 	})
+	if sub, ok := currentSubscription(); ok && outdated && !opts.OneNode {
+		warnings = append(warnings, fmt.Sprintf("the node list in the config is outdated (last refresh: %s): the balancer "+
+			"picked the nodes itself, other running nodes may have been missed. To update the list: hac config refresh -p %s -s %s",
+			refreshedAt(sub), flagProject, flagSubscription))
+	}
+	return warnings, err
 }
 
 // targetLabel names a target in data output: the replica name (it already includes the aspect), else the tag.
@@ -119,14 +138,50 @@ func newHACClient(opts HACRunOpts) (*hac.Client, error) {
 	if len(targets) == 0 {
 		return nil, fmt.Errorf("no targets resolved for aspect %q in environment %q", opts.Aspects[0], opts.Environment)
 	}
-	return hac.DialTarget(targets[0], flagDebug)
+	return hac.DialTarget(&targets[0], flagDebug)
+}
+
+// selectAspects loads the project and picks the aspects of opts from it (none for a direct project). It asks nothing
+// and needs no vault: a wrong -p/-s/-e/-a/--node has to fail before the user confirms or types anything.
+func selectAspects(opts HACRunOpts) (*config.ProjectConfig, []config.Aspect, error) {
+	projCfg, err := loadProject(flagProject)
+	if err != nil || projCfg.Type == "direct" {
+		return projCfg, nil, err
+	}
+	sub, err := subscriptionOf(projCfg, flagProject, flagSubscription)
+	if err != nil {
+		return nil, nil, err
+	}
+	env, err := environmentOf(sub, flagSubscription, opts.Environment)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	all := len(opts.Aspects) == 0 || slices.Contains(opts.Aspects, allTargets)
+	aspects, err := config.ResolveAspects(env, opts.Aspects, all)
+	if err != nil {
+		return nil, nil, err
+	}
+	if opts.Node != "" {
+		if aspects, err = aspectsForNode(env, aspects, opts.Node); err != nil {
+			return nil, nil, err
+		}
+	}
+	if opts.OneNode {
+		for i := range aspects { // aspects are copies: the config is not changed
+			if len(aspects[i].Routes) > 1 {
+				aspects[i].Routes = aspects[i].Routes[:1] // same node choice as single-target commands
+			}
+		}
+	}
+	return projCfg, aspects, nil
 }
 
 // resolveHACTargets is the shared core that loads config + vault and returns
 // fully resolved HAC targets for both direct and CCV2 project types.
 func resolveHACTargets(opts HACRunOpts) ([]hac.Target, error) {
 	project, subscription := flagProject, flagSubscription
-	projCfg, err := loadProject(project)
+	projCfg, aspects, err := selectAspects(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -149,36 +204,6 @@ func resolveHACTargets(opts HACRunOpts) ([]hac.Target, error) {
 		return hac.ResolveTargetsDirect(projCfg, hacPwd), nil
 	}
 
-	// CCV2 path: validate -s/-e/-a before prompting for the vault password.
-	sub, err := subscriptionOf(projCfg, project, subscription)
-	if err != nil {
-		return nil, err
-	}
-	warnIfStale(project, subscription, sub.LastUpdated)
-
-	env, ok := sub.Environments[opts.Environment]
-	if !ok {
-		return nil, fmt.Errorf("environment %q not found in subscription %q (available: %s)",
-			opts.Environment, subscription, strings.Join(slices.Sorted(maps.Keys(sub.Environments)), ", "))
-	}
-
-	all := len(opts.Aspects) == 0 || slices.Contains(opts.Aspects, allTargets)
-	aspects, err := config.ResolveAspects(env, opts.Aspects, all)
-	if err != nil {
-		return nil, err
-	}
-	if opts.Node != "" {
-		if aspects, err = aspectsForNode(env, aspects, opts.Node); err != nil {
-			return nil, err
-		}
-	}
-	if opts.OneNode {
-		for i := range aspects { // aspects are copies: the config is not changed
-			if len(aspects[i].Routes) > 1 {
-				aspects[i].Routes = aspects[i].Routes[:1] // same node choice as single-target commands
-			}
-		}
-	}
 	if opts.Writes && !opts.Yes && strings.HasPrefix(opts.Environment, "p") {
 		if err := confirmProduction(project, subscription, opts, aspects); err != nil {
 			return nil, err
@@ -227,6 +252,24 @@ func subscriptionOf(projCfg *config.ProjectConfig, project, subscription string)
 			subscription, project, strings.Join(slices.Sorted(maps.Keys(projCfg.Subscriptions)), ", "))
 	}
 	return sub, nil
+}
+
+// environmentOf returns an environment of sub. A missing one is normal: an S-user may have access to only some of them.
+func environmentOf(sub config.Subscription, subscription, code string) (config.Environment, error) {
+	env, ok := sub.Environments[code]
+	if !ok {
+		return env, fmt.Errorf("environment %q is not available to this S-user in subscription %q (available: %s)",
+			code, subscription, strings.Join(slices.Sorted(maps.Keys(sub.Environments)), ", "))
+	}
+	return env, nil
+}
+
+// currentSubscription returns the config of -p/-s; false: a direct project, which has none, or no config.
+func currentSubscription() (sub config.Subscription, ok bool) {
+	if projCfg, err := loadProject(flagProject); err == nil {
+		sub, ok = projCfg.Subscriptions[flagSubscription]
+	}
+	return sub, ok
 }
 
 // aspectsForNode returns the aspect whose configured routes include node, so --node works without -a.
@@ -303,15 +346,4 @@ func loadVault() (*config.CredentialsStore, error) {
 		return nil, fmt.Errorf("loading credentials: %w", err)
 	}
 	return store, nil
-}
-
-// warnIfStale prints a warning when the project config was last refreshed more than 24h ago.
-func warnIfStale(project, subscription string, lastUpdated time.Time) {
-	const staleThreshold = 24 * time.Hour
-	if !lastUpdated.IsZero() && time.Since(lastUpdated) > staleThreshold {
-		pterm.Warning.Printf(
-			"Config for %s/%s is %.0f hours old — consider running: config refresh -p %s -s %s\n",
-			project, subscription, time.Since(lastUpdated).Hours(), project, subscription,
-		)
-	}
 }

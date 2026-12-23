@@ -1,15 +1,11 @@
 package hac
 
 import (
-	"bytes"
-	"encoding/json"
-	"fmt"
-	"io"
-	"net/http"
+	"errors"
 	"net/url"
-	"os"
+	"regexp"
+	"strconv"
 	"strings"
-	"time"
 )
 
 // ScriptRequest holds parameters for a Groovy script execution.
@@ -25,85 +21,33 @@ type ScriptResult struct {
 	StacktraceText  string `json:"stacktraceText"`
 }
 
-// HasError reports whether the script execution produced an exception.
-func (r *ScriptResult) HasError() bool {
-	return r.StacktraceText != ""
+var scriptLineRe = regexp.MustCompile(`\.groovy:(\d+)\)`)
+
+// Err returns the exception of the script, nil if there was none: the whole message (a compilation error has
+// several lines) without the stack trace, plus the script line it was thrown from. Commerce 2211 sends no stack
+// trace: there the line is known only for a compilation error, as part of its message.
+func (r *ScriptResult) Err() error {
+	if r.StacktraceText == "" {
+		return nil
+	}
+	msg, stack, _ := strings.Cut(r.StacktraceText, "\n\tat ")
+	msg = strings.TrimSpace(msg)
+	if m := scriptLineRe.FindStringSubmatch(stack); m != nil {
+		msg += " (script line " + m[1] + ")"
+	}
+	return errors.New(msg)
 }
 
-// ExecuteScript runs a Groovy script via the HAC scripting console.
+// ExecuteScript runs a Groovy script via the HAC scripting console. An exception in the script is not an
+// error here: see ScriptResult.Err.
 func (c *Client) ExecuteScript(req ScriptRequest) (*ScriptResult, error) {
-	form := url.Values{}
-	form.Set("script", req.Script)
-	form.Set("scriptType", "groovy")
-	form.Set("commit", "false")
-	if req.Commit {
-		form.Set("commit", "true")
-	}
-	if c.csrf != "" {
-		form.Set("_csrf", c.csrf)
-	}
-
-	if c.Debug {
-		fmt.Fprintf(os.Stderr, "\n[DEBUG] POST %s/console/scripting/execute\n", c.baseURL)
-		fmt.Fprintf(os.Stderr, "  script(len=%d) scriptType=groovy commit=%v\n",
-			len(req.Script), req.Commit)
-	}
-
-	httpReq, err := http.NewRequest(
-		http.MethodPost,
-		c.baseURL+"/console/scripting/execute",
-		strings.NewReader(form.Encode()),
-	)
-	if err != nil {
-		return nil, err
-	}
-	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	httpReq.Header.Set("Accept", "application/json")
-	httpReq.Header.Set("X-Requested-With", "XMLHttpRequest")
-	if c.csrf != "" {
-		httpReq.Header.Set("X-CSRF-TOKEN", c.csrf)
-		httpReq.Header.Set("X-XSRF-TOKEN", c.csrf)
-	}
-	start := time.Now()
-	resp, err := c.http.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("script request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	elapsed := time.Since(start)
-	if c.Debug {
-		fmt.Fprintf(os.Stderr, "[DEBUG] script HTTP %d, Content-Type: %s, wall-clock: %s\n",
-			resp.StatusCode, resp.Header.Get("Content-Type"), elapsed.Round(time.Millisecond))
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
-	}
-	if c.Debug {
-		const maxLen = 4096
-		snippet := body
-		if len(body) > maxLen {
-			snippet = append(body[:maxLen:maxLen], "...(truncated)"...)
-		}
-		fmt.Fprintf(os.Stderr, "[DEBUG] script response: %s\n", snippet)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		snippet := strings.TrimSpace(string(body))
-		if len(snippet) > 300 {
-			snippet = snippet[:300] + "..."
-		}
-		return nil, fmt.Errorf("HAC scripting returned HTTP %d: %s", resp.StatusCode, snippet)
-	}
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
-		return nil, fmt.Errorf("HAC scripting returned HTML (session expired or wrong endpoint)")
-	}
-
 	var result ScriptResult
-	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decoding response: %w", err)
+	if err := c.postJSON("/console/scripting/execute", url.Values{
+		"script":     {req.Script},
+		"scriptType": {"groovy"},
+		"commit":     {strconv.FormatBool(req.Commit)},
+	}, &result); err != nil {
+		return nil, err
 	}
 	return &result, nil
 }

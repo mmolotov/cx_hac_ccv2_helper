@@ -40,6 +40,7 @@ func callText(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]
 }
 
 func TestMCPToolsListed(t *testing.T) {
+	t.Setenv("HAC_HELPER_CONFIG_DIR", t.TempDir()) // the server reads the config for its instructions
 	res, err := mcpSession(t, "", nil).ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -58,16 +59,22 @@ func TestMCPToolsListed(t *testing.T) {
 	}
 }
 
-// Production and commit calls stop at the confirmation, before config, vault or network are touched,
-// on the current protocol (multi round-trip) and on an older one (legacy elicitation).
+// Production and commit calls stop at the confirmation, before vault or network are touched, on the current
+// protocol (multi round-trip) and on an older one (legacy elicitation). A call that cannot work is not asked about.
 func TestMCPConfirmation(t *testing.T) {
-	t.Setenv("HAC_HELPER_CONFIG_DIR", t.TempDir()) // no projects: a confirmed call stops at "not found"
+	startFakeHAC(t, &fakeHAC{}, map[string][]string{"backoffice": {"backoffice-1"}})
+	t.Setenv(envVaultPasswordCmd, "exit 3") // a confirmed call stops at the vault
+	const confirmed = envVaultPasswordCmd + " failed"
 	answer := func(action string) func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 		return func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
 			return &mcp.ElicitResult{Action: action}, nil
 		}
 	}
 	decline := answer("decline")
+	notAsked := func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		t.Error("the user was asked about a call that cannot work")
+		return &mcp.ElicitResult{Action: "accept"}, nil
+	}
 	cases := []struct {
 		name   string
 		elicit func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error)
@@ -80,8 +87,10 @@ func TestMCPConfirmation(t *testing.T) {
 		{"commit, declined", decline, "groovy", map[string]any{"environment": "d1", "script": "1", "commit": true}, "did not confirm"},
 		{"prop_set on d1, declined", decline, "prop_set", map[string]any{"properties": map[string]any{"a": "1"}}, "did not confirm"},
 		{"loglevel, bad level", decline, "loglevel", map[string]any{"loggers": map[string]any{"x": "LOUD"}}, "invalid log level"},
-		{"loglevel, accepted", answer("accept"), "loglevel", map[string]any{"loggers": map[string]any{"x": "debug"}}, "not found"},
-		{"prod read, accepted", answer("accept"), "prop_get", map[string]any{"environment": "p1", "keys": []string{"a"}}, "not found"},
+		{"loglevel, accepted", answer("accept"), "loglevel", map[string]any{"loggers": map[string]any{"x": "debug"}}, confirmed},
+		{"prod read, accepted", answer("accept"), "prop_get", map[string]any{"environment": "p1", "keys": []string{"a"}}, confirmed},
+		{"prod without access", notAsked, "uptime", map[string]any{"environment": "p2"}, `"p2" is not available to this S-user in subscription "t1" (available: d1, p1)`},
+		{"prod, unknown aspect", notAsked, "uptime", map[string]any{"environment": "p1", "aspect": "api"}, `aspect "api" not found`},
 	}
 	for _, version := range []string{"", "2025-06-18"} {
 		for _, tc := range cases {

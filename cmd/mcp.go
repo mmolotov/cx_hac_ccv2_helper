@@ -49,20 +49,41 @@ func runMCP(cmd *cobra.Command, _ []string) error {
 	return newMCPServer().Run(cmd.Context(), &mcp.IOTransport{Reader: in, Writer: out})
 }
 
+// mcpInstructions is what the agent reads when the session starts: what it would else learn from failed calls.
+func mcpInstructions() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "SAP Commerce HAC tools for project %s, subscription %s.\n", flagProject, flagSubscription)
+	sub, ok := currentSubscription()
+	if !ok {
+		return b.String()
+	}
+	for _, code := range slices.Sorted(maps.Keys(sub.Environments)) {
+		fmt.Fprintf(&b, "Environment %s, aspects: %s.\n", code,
+			strings.Join(slices.Sorted(maps.Keys(sub.Environments[code].Aspects)), ", "))
+	}
+	b.WriteString("This S-user has no access to any other environment. That is normal: do not try them.\n" +
+		"HAC needs the VPN: on HTTP 403 ask the user to check it, do not retry.\n" +
+		"One call covers one environment: to compare environments, send a call for each of them in parallel.\n")
+	return b.String()
+}
+
 func newMCPServer() *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "hac", Version: version}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "hac", Version: version}, &mcp.ServerOptions{Instructions: mcpInstructions()})
 	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	destructive := true
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "flexsearch",
 		Description: "Run a FlexibleSearch query (or plain SQL with sql=true) on one aspect (default backoffice), " +
-			"in rollback mode; returns rows as a JSON array of objects. Production (p*) needs the user's confirmation.",
+			"in rollback mode; returns rows as a JSON array of objects. An enum attribute comes back as a PK: join its " +
+			"enum type to get the code. Production (p*) needs the user's confirmation.",
 		Annotations: readOnly,
 	}, mcpFlexsearch)
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "groovy",
 		Description: "Run a Groovy script on one node of an aspect (default backoffice; 'all' = one node per aspect). " +
-			"Rollback mode unless commit=true. Production (p*) or commit=true needs the user's confirmation.",
+			"Rollback mode unless commit=true. Date.format() does not exist here, use SimpleDateFormat. HAC may report an " +
+			"exception without its line: to find it, catch the exception and print the stack trace. " +
+			"Production (p*) or commit=true needs the user's confirmation.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},
 	}, mcpGroovy)
 	mcp.AddTool(s, &mcp.Tool{
@@ -98,7 +119,7 @@ func newMCPServer() *mcp.Server {
 
 // mcpTarget is the target part of every tool's input; the project and subscription are the server's -p/-s.
 type mcpTarget struct {
-	Environment string `json:"environment,omitempty" jsonschema:"environment code, e.g. d1, s1, p1 (default: $HAC_ENVIRONMENT or d1); p* is production"`
+	Environment string `json:"environment,omitempty" jsonschema:"environment code from the server instructions (default: $HAC_ENVIRONMENT or d1); p* is production"`
 	Aspect      string `json:"aspect,omitempty" jsonschema:"api, backoffice, processing, storefront, all, or a full CCv2 aspect code"`
 }
 
@@ -118,6 +139,9 @@ func mcpConfirm(req *mcp.CallToolRequest, opts *HACRunOpts, what, body string) *
 	prod := strings.HasPrefix(opts.Environment, "p")
 	if !prod && !opts.Writes {
 		return nil
+	}
+	if _, _, err := selectAspects(*opts); err != nil {
+		return textResult("", err) // no question about a call that cannot work
 	}
 	answer, ok := req.Params.InputResponses["confirm"].(*mcp.ElicitResult)
 	if !ok {
@@ -147,18 +171,18 @@ func textResult(out string, err error) *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: err != nil, Content: []mcp.Content{&mcp.TextContent{Text: out}}}
 }
 
-// runOnHACOutput is runOnHACTo into a string; each target's error is written to it too
-// (ExecuteAll only reports which targets failed).
+// runOnHACOutput is runOnHACTo into a string that ends with the warnings.
 func runOnHACOutput(opts HACRunOpts, fn func(c *hac.Client, t hac.Target, out io.Writer) error) (string, error) {
 	var b strings.Builder
-	err := runOnHACTo(&b, opts, func(c *hac.Client, t hac.Target, out io.Writer) error {
-		err := fn(c, t, out)
-		if err != nil {
-			fmt.Fprintf(out, "error: %v\n", err)
-		}
-		return err
-	})
+	warnings, err := runOnHACTo(&b, opts, fn)
+	writeWarnings(&b, warnings)
 	return b.String(), err
+}
+
+func writeWarnings(w io.Writer, warnings []string) {
+	for _, s := range warnings {
+		fmt.Fprintf(w, "warning: %s\n", s)
+	}
 }
 
 type flexsearchIn struct {
@@ -186,9 +210,6 @@ func mcpFlexsearch(_ context.Context, req *mcp.CallToolRequest, in flexsearchIn)
 	}
 	if err != nil {
 		return textResult("", err), nil, nil
-	}
-	if result.ExceptionStackTrace != "" {
-		return textResult("", errors.New(strings.SplitN(result.ExceptionStackTrace, "\n", 2)[0])), nil, nil
 	}
 	var b strings.Builder
 	if err := printQueryJSON(&b, result); err != nil {
@@ -310,23 +331,23 @@ func mcpDeployed(_ context.Context, _ *mcp.CallToolRequest, in deployedIn) (*mcp
 	if len(envs) == 0 {
 		envs = []string{envOr(envEnvironment, defaultEnvironment)}
 	}
-	result, err := deployedResult(envs)
+	result, warnings, err := deployedResult(envs)
 	if err != nil {
 		return textResult("", err), nil, nil
 	}
 	var b strings.Builder
 	err = printQueryJSON(&b, result)
+	writeWarnings(&b, warnings)
 	return textResult(b.String(), err), nil, nil
 }
 
 func mcpUptime(_ context.Context, req *mcp.CallToolRequest, in mcpTarget) (*mcp.CallToolResult, any, error) {
 	opts := in.opts(allTargets)
+	opts.Label = true
 	if res := mcpConfirm(req, &opts, "Uptime", ""); res != nil {
 		return res, nil, nil
 	}
-	var b strings.Builder
-	err := runOnHACTo(io.Discard, opts, func(c *hac.Client, t hac.Target, _ io.Writer) error {
-		return execUptime(c, &b, t, "datetime") // labels its lines itself
-	})
-	return textResult(b.String(), err), nil, nil
+	return textResult(runOnHACOutput(opts, func(c *hac.Client, _ hac.Target, out io.Writer) error {
+		return execUptime(c, out, "datetime")
+	})), nil, nil
 }

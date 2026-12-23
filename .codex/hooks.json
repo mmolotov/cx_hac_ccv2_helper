@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)/.agents/hooks/deny-secrets.sh\"", "timeout": 10 }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch",
+        "hooks": [
+          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)/.agents/hooks/gofmt.sh\"", "timeout": 60 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "\"$(git rev-parse --show-toplevel)/.agents/hooks/go-test.sh\"", "timeout": 300 }
+        ]
+      }
+    ]
+  }
+}
