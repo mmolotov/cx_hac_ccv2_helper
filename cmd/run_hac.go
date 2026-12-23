@@ -67,7 +67,7 @@ func runOnHACTo(w io.Writer, opts HACRunOpts, fn func(c *hac.Client, t hac.Targe
 		return nil, err
 	}
 	done, outdated := map[string]bool{}, false
-	warnings, err = hac.ExecuteAll(targets, flagDebug, func(c *hac.Client, t hac.Target) error {
+	warnings, err = hac.ExecuteAll(targets, flagDebug, opts.Writes, func(c *hac.Client, t hac.Target) error {
 		// t names the pod that answered. The config does not have it, or two of its pods ended up here: they are gone.
 		// shortcut: a pod added while the others keep their names goes unnoticed, ask the portal if that ever matters.
 		outdated = outdated || done[t.Tag] || !slices.Contains(targets, t)

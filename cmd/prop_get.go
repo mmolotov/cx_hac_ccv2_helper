@@ -33,7 +33,9 @@ func runPropGet(_ *cobra.Command, args []string) error {
 
 func execPropGet(client *hac.Client, out io.Writer, keys []string) error {
 	for _, key := range keys {
-		script := fmt.Sprintf("configurationService.getConfiguration().getString(%s)", groovyQuote(key))
+		// getString alone returns "" for a missing key, the same as for an empty value
+		script := fmt.Sprintf("def c = configurationService.getConfiguration(); "+
+			"c.containsKey(%[1]s) ? c.getString(%[1]s) : '(not set)'", groovyQuote(key))
 		spinner, _ := pterm.DefaultSpinner.Start(fmt.Sprintf("Reading %s...", key))
 		result, err := client.ExecuteScript(hac.ScriptRequest{Script: script})
 		if err == nil {
@@ -44,12 +46,7 @@ func execPropGet(client *hac.Client, out io.Writer, keys []string) error {
 			return err
 		}
 		spinner.Success(key)
-		val := result.ExecutionResult
-		if val == "" || val == "null" {
-			pterm.Warning.Printf("%s = (not set)\n", key)
-		} else {
-			fmt.Fprintf(out, "%s = %s\n", key, val)
-		}
+		fmt.Fprintf(out, "%s = %s\n", key, result.ExecutionResult)
 	}
 	return nil
 }

@@ -21,6 +21,10 @@ import (
 // ErrNoHAC means the aspect answers, but has no HAC web app (typical for api).
 var ErrNoHAC = errors.New("no HAC")
 
+// ErrIPFilter means the endpoint refuses our address. A filter may be closed for the VPN too, so one such aspect
+// says nothing about the VPN.
+var ErrIPFilter = errors.New("HTTP 403, closed by the IP filter of this aspect (the VPN is off or not on its list)")
+
 // Client is an authenticated HAC HTTP client.
 type Client struct {
 	http    *http.Client
@@ -85,7 +89,7 @@ func (c *Client) Login(username, password string) error {
 	case code == http.StatusNotFound:
 		return fmt.Errorf("%w at %s (HTTP 404)", ErrNoHAC, c.baseURL)
 	case code == http.StatusForbidden:
-		return fmt.Errorf("%s/login: HTTP 403, access is closed: check the VPN", c.baseURL)
+		return fmt.Errorf("%s/login: %w", c.baseURL, ErrIPFilter)
 	case code >= 400:
 		return fmt.Errorf("%s/login: %s", c.baseURL, httpError(code))
 	}
