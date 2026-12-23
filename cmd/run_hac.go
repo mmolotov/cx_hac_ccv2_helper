@@ -198,7 +198,7 @@ func resolveHACTargets(opts HACRunOpts) ([]hac.Target, error) {
 		if hacPwd == "" {
 			hacPwd, err = ui.PromptPassword("HAC password")
 			if err != nil {
-				return nil, err
+				return nil, missingHACCreds(err, project)
 			}
 		}
 		return hac.ResolveTargetsDirect(projCfg, hacPwd), nil
@@ -215,19 +215,27 @@ func resolveHACTargets(opts HACRunOpts) ([]hac.Target, error) {
 		return nil, err
 	}
 	login, password := config.ResolveHACCreds(store, project, subscription, opts.Environment)
+	edit := fmt.Sprintf("%s -s %s -e %s", project, subscription, opts.Environment)
 	if login == "" {
 		login, err = ui.PromptText("HAC username")
 		if err != nil {
-			return nil, err
+			return nil, missingHACCreds(err, edit)
 		}
 	}
 	if password == "" {
 		password, err = ui.PromptPassword("HAC password")
 		if err != nil {
-			return nil, err
+			return nil, missingHACCreds(err, edit)
 		}
 	}
 	return hac.ResolveTargetsCCV2(aspects, login, password, opts.Node, opts.HACPath), nil
+}
+
+// missingHACCreds explains a failed prompt: hac mcp and the shell of an agent have no terminal to ask on. editArgs are
+// those of 'hac credentials edit'.
+func missingHACCreds(err error, editArgs string) error {
+	return fmt.Errorf("the HAC login or password is not saved: run 'hac credentials edit %s' in a terminal, then retry (%w)",
+		editArgs, err)
 }
 
 // loadProject loads a project config; a missing project is an error that lists the configured ones.
