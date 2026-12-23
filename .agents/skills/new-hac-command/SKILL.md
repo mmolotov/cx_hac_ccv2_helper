@@ -24,8 +24,8 @@ Follow the checklist in order; do not skip steps.
    `escapeSQLString`, `groovyQuote`, `validateTypeCode`, `validateLocale` from `cmd/escape.go`.
 5. **Tests** — pure helpers in `cmd/<name>_test.go`; HTTP behaviour in `internal/hac/<name>_test.go`
    with `httptest.NewServer` + `newTestClient` (assert method, path, form fields, CSRF header, error path).
-6. **Docs** — add the command to the "Commands Reference" table and file list in `AGENTS.md`,
-   to the "HAC Endpoints" table if a new endpoint was added, and a section to `README.adoc`.
+6. **Docs** — a section in `README.adoc` that names every flag (`cmd/readme_test.go` checks it). A line in the map of
+   `AGENTS.md` only if the file holds more than its name says.
 7. **Verify** — `make check` (vet + lint + test) and `make build && ./bin/hac <name> --help`.
 
 Do not run the new command against a real environment unless the user asks; if it changes state
