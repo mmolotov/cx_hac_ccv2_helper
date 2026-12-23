@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -253,26 +254,31 @@ func printQueryCSV(out io.Writer, result *hac.QueryResult, sep rune) error {
 	return w.Error()
 }
 
-// printQueryJSON writes rows as an array of objects keyed by column header; repeated headers get _2, _3…
+// printQueryJSON writes rows as an array of objects keyed by column header, in column order. A column without
+// a name (COUNT without an alias) becomes col1, col2… by its position; repeated headers get _2, _3…
 func printQueryJSON(out io.Writer, result *hac.QueryResult) error {
 	keys := make([]string, len(result.Headers))
 	seen := map[string]int{}
 	for i, h := range result.Headers {
+		h = cmp.Or(h, fmt.Sprintf("col%d", i+1))
 		seen[h]++
 		keys[i] = h
 		if seen[h] > 1 {
 			keys[i] = fmt.Sprintf("%s_%d", h, seen[h])
 		}
 	}
-	rows := make([]map[string]any, 0, len(result.Results))
+	rows := make([]json.RawMessage, 0, len(result.Results)) // built by hand: a map would sort the keys
 	for _, row := range result.Results {
-		m := make(map[string]any, len(row))
-		for i, v := range row {
-			if i < len(keys) {
-				m[keys[i]] = v
+		fields := make([]string, 0, len(row))
+		for i, v := range row[:min(len(row), len(keys))] {
+			key, _ := json.Marshal(keys[i])
+			value, err := json.Marshal(v)
+			if err != nil {
+				return err
 			}
+			fields = append(fields, string(key)+":"+string(value))
 		}
-		rows = append(rows, m)
+		rows = append(rows, json.RawMessage("{"+strings.Join(fields, ",")+"}"))
 	}
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")

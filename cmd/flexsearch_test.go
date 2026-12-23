@@ -65,14 +65,14 @@ func TestPrintQueryTable(t *testing.T) {
 
 func TestPrintQueryJSON(t *testing.T) {
 	res := &hac.QueryResult{
-		Headers: []string{"code", "pk", "code"},
-		Results: [][]interface{}{{"p1", float64(8796093022209), nil}},
+		Headers: []string{"pk", "", "code", "pk"},
+		Results: [][]interface{}{{float64(8796093022209), "<62>", "p1", nil}},
 	}
 	var buf bytes.Buffer
 	if err := printQueryJSON(&buf, res); err != nil {
 		t.Fatal(err)
 	}
-	want := "[\n  {\n    \"code\": \"p1\",\n    \"code_2\": null,\n    \"pk\": 8796093022209\n  }\n]\n"
+	want := "[\n  {\n    \"pk\": 8796093022209,\n    \"col2\": \"\\u003c62\\u003e\",\n    \"code\": \"p1\",\n    \"pk_2\": null\n  }\n]\n"
 	if buf.String() != want {
 		t.Errorf("printQueryJSON output = %q, want %q", buf.String(), want)
 	}
