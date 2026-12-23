@@ -3,12 +3,16 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/hac"
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/ui"
@@ -131,10 +135,11 @@ func newMCPServer() *mcp.Server {
 	return s
 }
 
-// mcpTarget is the target part of every tool's input; the project and subscription are the server's -p/-s.
+// mcpTarget is the common part of every HAC tool's input; the project and subscription are the server's -p/-s.
 type mcpTarget struct {
 	Environment string `json:"environment,omitempty" jsonschema:"environment code from the server instructions (default: $HAC_ENVIRONMENT or d1); p* is production"`
 	Aspect      string `json:"aspect,omitempty" jsonschema:"api, backoffice, processing, storefront, all, or a full CCv2 aspect code"`
+	Purpose     string `json:"purpose,omitempty" jsonschema:"for a call the user has to confirm: what it does and why, one sentence of up to 80 characters in the user's language; required if the script, query or values take more than two lines"`
 }
 
 func (t mcpTarget) opts(defAspect string) HACRunOpts {
@@ -149,7 +154,7 @@ func (t mcpTarget) opts(defAspect string) HACRunOpts {
 // the result to send: the question first, then an error if declined; nil = go on, with opts.Yes set so
 // resolveHACTargets does not prompt on a terminal. The SDK turns the question into a legacy elicitation
 // for clients before protocol 2026-07-28; a client that cannot ask the user gets an error: fails closed.
-func mcpConfirm(req *mcp.CallToolRequest, opts *HACRunOpts, what, body string) *mcp.CallToolResult {
+func mcpConfirm(req *mcp.CallToolRequest, opts *HACRunOpts, purpose, what, body string) *mcp.CallToolResult {
 	prod := strings.HasPrefix(opts.Environment, "p")
 	if !prod && !opts.Writes {
 		return nil
@@ -157,24 +162,51 @@ func mcpConfirm(req *mcp.CallToolRequest, opts *HACRunOpts, what, body string) *
 	if _, _, err := selectAspects(*opts); err != nil {
 		return textResult("", err) // no question about a call that cannot work
 	}
+	what = fmt.Sprintf("%s on %s/%s/%s, aspect %s", what, flagProject, flagSubscription, opts.Environment,
+		strings.Join(opts.Aspects, ","))
+	if prod {
+		what = "PRODUCTION: " + what
+	}
+	question, file, err := confirmText(what, purpose, body)
+	if err != nil {
+		return textResult("", err)
+	}
 	answer, ok := req.Params.InputResponses["confirm"].(*mcp.ElicitResult)
 	if !ok {
-		msg := fmt.Sprintf("%s on %s/%s/%s, aspect %s", what, flagProject, flagSubscription, opts.Environment,
-			strings.Join(opts.Aspects, ","))
-		if prod {
-			msg = "PRODUCTION: " + msg
-		}
 		return &mcp.CallToolResult{InputRequests: mcp.InputRequestMap{"confirm": &mcp.ElicitParams{
 			Mode:            "form",
-			Message:         msg + "\n\n" + body,
+			Message:         question,
 			RequestedSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		}}}
 	}
+	os.Remove(file)
 	if answer.Action != "accept" {
 		return textResult("", errors.New("the user did not confirm this call"))
 	}
 	opts.Yes = true
 	return nil
+}
+
+// confirmText is the question to the user. Claude Code shows three lines of it, cut at the width of the terminal, and
+// cannot show the rest (anthropics/claude-code#102766). If the call does not fit, these are the target, the purpose and
+// a link to a file with the full text. The file is named after its content: the call with the answer gets the same one
+// and removes it. shortcut: without an answer it stays in the temp directory, clean up on exit if that matters.
+func confirmText(what, purpose, body string) (question, file string, err error) {
+	if purpose = strings.Join(strings.Fields(purpose), " "); purpose != "" {
+		what += "\nThe agent says: " + purpose
+	}
+	question = strings.TrimRight(what+"\n"+body, "\n")
+	tooWide := func(line string) bool { return utf8.RuneCountInString(line) > 100 }
+	if strings.Count(question, "\n") <= 2 && !slices.ContainsFunc(strings.Split(body, "\n"), tooWide) {
+		return question, "", nil
+	}
+	if purpose == "" {
+		return "", "", errors.New("the user has to confirm this call, but it is too long for the question: " +
+			"send it again with purpose, one short sentence on what it does")
+	}
+	file = filepath.Join(os.TempDir(), fmt.Sprintf("hac-%.4x.txt", sha256.Sum256([]byte(question))))
+	link := "file:///" + strings.TrimPrefix(filepath.ToSlash(file), "/") // starts its line, to be whole in 80 columns
+	return what + "\n" + link + " (full text)\n\n" + body, file, os.WriteFile(file, []byte(what+"\n\n"+body), 0o600)
 }
 
 // textResult returns the output with the error appended, so the agent sees both.
@@ -207,8 +239,13 @@ type flexsearchIn struct {
 }
 
 func mcpFlexsearch(_ context.Context, req *mcp.CallToolRequest, in flexsearchIn) (*mcp.CallToolResult, any, error) {
+	return mcpQuery(req, in, "Query", in.Query)
+}
+
+// mcpQuery confirms with what and body, then runs the query.
+func mcpQuery(req *mcp.CallToolRequest, in flexsearchIn, what, body string) (*mcp.CallToolResult, any, error) {
 	opts := in.opts(defaultAspect)
-	if res := mcpConfirm(req, &opts, "Query", in.Query); res != nil {
+	if res := mcpConfirm(req, &opts, in.Purpose, what, body); res != nil {
 		return res, nil, nil
 	}
 	client, err := newHACClient(opts)
@@ -244,12 +281,13 @@ type cronJobsIn struct {
 	MaxCount int    `json:"max_count,omitempty" jsonschema:"row limit, the last started first (default 50)"`
 }
 
-func mcpCronJobs(ctx context.Context, req *mcp.CallToolRequest, in cronJobsIn) (*mcp.CallToolResult, any, error) {
-	query, err := cronJobsQuery(in.CronJob, in.Job, in.Bean, in.Like)
+func mcpCronJobs(_ context.Context, req *mcp.CallToolRequest, in cronJobsIn) (*mcp.CallToolResult, any, error) {
+	where, err := cronJobsCondition(in.CronJob, in.Job, in.Bean, in.Like)
 	if err != nil {
 		return textResult("", err), nil, nil
 	}
-	return mcpFlexsearch(ctx, req, flexsearchIn{mcpTarget: in.mcpTarget, Query: query, MaxCount: cmp.Or(in.MaxCount, 50)})
+	q := flexsearchIn{mcpTarget: in.mcpTarget, Query: fmt.Sprintf(cronJobsQuery, where), MaxCount: cmp.Or(in.MaxCount, 50)}
+	return mcpQuery(req, q, "Find cron jobs", where)
 }
 
 type groovyIn struct {
@@ -266,7 +304,7 @@ func mcpGroovy(_ context.Context, req *mcp.CallToolRequest, in groovyIn) (*mcp.C
 	if in.Commit {
 		what = "Groovy with COMMIT"
 	}
-	if res := mcpConfirm(req, &opts, what, in.Script); res != nil {
+	if res := mcpConfirm(req, &opts, in.Purpose, what, in.Script); res != nil {
 		return res, nil, nil
 	}
 	scripts := []namedScript{{name: "inline", script: in.Script}}
@@ -283,7 +321,7 @@ type propGetIn struct {
 
 func mcpPropGet(_ context.Context, req *mcp.CallToolRequest, in propGetIn) (*mcp.CallToolResult, any, error) {
 	opts := in.opts(allTargets)
-	if res := mcpConfirm(req, &opts, "Read properties", strings.Join(in.Keys, "\n")); res != nil {
+	if res := mcpConfirm(req, &opts, in.Purpose, "Read properties", strings.Join(in.Keys, ", ")); res != nil {
 		return res, nil, nil
 	}
 	out, err := runOnHACOutput(opts, func(c *hac.Client, _ hac.Target, out io.Writer) error {
@@ -305,14 +343,15 @@ func sortedPairs(m map[string]string) ([]configKV, error) {
 }
 
 // mcpWrite confirms, then runs exec on every target and reports each pair it set.
-func mcpWrite(req *mcp.CallToolRequest, opts HACRunOpts, what string, pairs []configKV,
+func mcpWrite(req *mcp.CallToolRequest, in mcpTarget, what string, pairs []configKV,
 	exec func(*hac.Client, []configKV) error) *mcp.CallToolResult {
 	var body strings.Builder
 	for _, p := range pairs {
 		fmt.Fprintf(&body, "%s = %s\n", p.key, p.value)
 	}
+	opts := in.opts(allTargets)
 	opts.Writes = true
-	if res := mcpConfirm(req, &opts, what, body.String()); res != nil {
+	if res := mcpConfirm(req, &opts, in.Purpose, what, body.String()); res != nil {
 		return res
 	}
 	return textResult(runOnHACOutput(opts, func(c *hac.Client, _ hac.Target, out io.Writer) error {
@@ -334,7 +373,7 @@ func mcpPropSet(_ context.Context, req *mcp.CallToolRequest, in propSetIn) (*mcp
 	if err != nil {
 		return textResult("", err), nil, nil
 	}
-	return mcpWrite(req, in.opts(allTargets), "Set properties", pairs, execPropSet), nil, nil
+	return mcpWrite(req, in.mcpTarget, "Set properties", pairs, execPropSet), nil, nil
 }
 
 type logLevelIn struct {
@@ -350,7 +389,7 @@ func mcpLogLevel(_ context.Context, req *mcp.CallToolRequest, in logLevelIn) (*m
 	if err != nil {
 		return textResult("", err), nil, nil
 	}
-	return mcpWrite(req, in.opts(allTargets), "Change log levels", pairs, execLogLevel), nil, nil
+	return mcpWrite(req, in.mcpTarget, "Change log levels", pairs, execLogLevel), nil, nil
 }
 
 type deployedIn struct {
@@ -375,7 +414,7 @@ func mcpDeployed(_ context.Context, _ *mcp.CallToolRequest, in deployedIn) (*mcp
 func mcpUptime(_ context.Context, req *mcp.CallToolRequest, in mcpTarget) (*mcp.CallToolResult, any, error) {
 	opts := in.opts(allTargets)
 	opts.Label = true
-	if res := mcpConfirm(req, &opts, "Uptime", ""); res != nil {
+	if res := mcpConfirm(req, &opts, in.Purpose, "Uptime", ""); res != nil {
 		return res, nil, nil
 	}
 	return textResult(runOnHACOutput(opts, func(c *hac.Client, _ hac.Target, out io.Writer) error {
