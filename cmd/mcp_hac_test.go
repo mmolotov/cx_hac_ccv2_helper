@@ -91,9 +91,14 @@ func startFakeHAC(t *testing.T, h *fakeHAC, routes map[string][]string) {
 	t.Cleanup(func() { flagProject, flagSubscription = project, subscription; pterm.EnableOutput() })
 }
 
-// The agent sees why a call failed, node by node, and an aspect without HAC does not fail the others.
+func accept(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+	return &mcp.ElicitResult{Action: "accept"}, nil
+}
+
+// The agent sees why a call failed, node by node, and an aspect without HAC or closed to us does not fail a read.
 func TestMCPFailureReasons(t *testing.T) {
-	started := map[string]any{"executionResult": "1760000000000"}
+	started := map[string]any{"executionResult": "1760000000000 2211.28-develop"}
+	props := func(json string) *fakeHAC { return &fakeHAC{answer: map[string]any{"executionResult": json}} }
 	cases := []struct {
 		name    string
 		hac     *fakeHAC
@@ -104,6 +109,22 @@ func TestMCPFailureReasons(t *testing.T) {
 	}{
 		{"VPN off", &fakeHAC{status: map[string]int{"backoffice": 403}}, "flexsearch", map[string]any{"query": "q"}, true,
 			[]string{"HTTP 403", "VPN"}},
+		{"VPN on, storefront closed by its IP filter", &fakeHAC{status: map[string]int{"storefront": 403}, answer: started}, "uptime", nil, false,
+			[]string{"[backoffice-1] started=2025", "  build=2211.28-develop\n", "warning: hcs_platform_storefront/storefront-1: ", "HTTP 403, closed by the IP filter", ", skipped\n"}},
+		{"a write misses the closed storefront", &fakeHAC{status: map[string]int{"storefront": 403}}, "prop_set",
+			map[string]any{"properties": map[string]any{"a": "1"}}, true,
+			[]string{"[backoffice-1] a = 1\n", "error: hcs_platform_storefront/storefront-1: ", "HTTP 403, closed by the IP filter"}},
+		{"empty property", props(`[[["a.b",""]]]`), "prop_get", map[string]any{"keys": []string{"a.b"}}, false,
+			[]string{"[backoffice-1] a.b = \n"}},
+		{"no such property", props(`[[],[["a.c","1"]]]`), "prop_get", map[string]any{"keys": []string{"a.b", "a.c"}}, false,
+			[]string{"[backoffice-1] a.b = (not set)\n[backoffice-1] a.c = 1\n"}},
+		{"mask over a secret", props(`[[["a.b","1"],["a.password","hush"]]]`), "prop_get", map[string]any{"keys": []string{"a.*"}}, false,
+			[]string{"[backoffice-1] a.b = 1\n[backoffice-1] a.password = (hidden)\n[storefront-1]"}},
+		{"mask over too much", props("[[" + strings.Repeat(`["a.b","1"],`, maxProps) + `["a.last","1"]]]`), "prop_get", map[string]any{"keys": []string{"a.*"}}, false,
+			[]string{"[backoffice-1] a.b = 1\n[backoffice-1] (more than 200 properties match a.*: narrow the mask)\n"}},
+		{"cron job", &fakeHAC{answer: map[string]any{"headers": []string{"cron_job", "active"}, "resultList": [][]any{{"cj1", "1"}}}},
+			"cronjobs", map[string]any{"cronjob": "cj1"}, false, []string{"[\n  {\n    \"cron_job\": \"cj1\",\n    \"active\": \"1\"\n  }\n]\n"}},
+		{"cron jobs without a filter", &fakeHAC{}, "cronjobs", nil, true, []string{"error: one of cronjob, job or bean is required"}},
 		{"bad query", &fakeHAC{answer: map[string]any{"exception": map[string]any{"message": "unknown type Foo"}, "exceptionStackTrace": "frames"}},
 			"flexsearch", map[string]any{"query": "q"}, true, []string{"error: query error: unknown type Foo\n"}},
 		{"api without HAC", &fakeHAC{status: map[string]int{"api": 404}, answer: started}, "uptime", nil, false,
@@ -114,7 +135,7 @@ func TestMCPFailureReasons(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			startFakeHAC(t, tc.hac, map[string][]string{"api": {"api-1"}, "backoffice": {"backoffice-1"}, "storefront": {"storefront-1"}})
-			text, isErr := callText(t, mcpSession(t, "", nil), tc.tool, tc.args)
+			text, isErr := callText(t, mcpSession(t, "", accept), tc.tool, tc.args)
 			if isErr != tc.isError || strings.Contains(text, "<html>") {
 				t.Errorf("isError = %v, want %v without HTML: %q", isErr, tc.isError, text)
 			}
@@ -132,9 +153,6 @@ func TestMCPFailureReasons(t *testing.T) {
 func TestMCPOutdatedPods(t *testing.T) {
 	h := &fakeHAC{pods: map[string][]string{"backoffice": {"backoffice-new"}, "storefront": {"storefront-1"}}}
 	startFakeHAC(t, h, map[string][]string{"backoffice": {"backoffice-old1", "backoffice-old2"}, "storefront": {"storefront-1"}})
-	accept := func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
-		return &mcp.ElicitResult{Action: "accept"}, nil
-	}
 	set := func(aspect string) string {
 		t.Helper()
 		h.calls = nil
@@ -154,6 +172,10 @@ func TestMCPOutdatedPods(t *testing.T) {
 	}
 	if text := set("storefront"); text != "a = 1\n" {
 		t.Errorf("up-to-date config: %q", text)
+	}
+	h.pods["storefront"] = []string{"storefront-new"} // one new pod for one old: only its name gives it away
+	if text := set("storefront"); !strings.HasPrefix(text, "a = 1\nwarning: the node list in the config is outdated") {
+		t.Errorf("one renamed pod: %q", text)
 	}
 
 	// a pod asked for by name must not be replaced

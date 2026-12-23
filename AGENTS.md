@@ -40,6 +40,8 @@ list commands in its `tools.allowed`, that denies all the others. Keep this file
   in the working directory is still used if present. It holds `credentials.enc` and `sessions/*.json`
   (live portal cookies). Never read, print or copy these; the harness blocks it.
   `HAC_VAULT_PASSWORD_CMD` (a shell command printing the master password) replaces the vault prompt.
+  `prop get` prints the values of secrets too, only `hac mcp` hides them: do not read such keys, nor use a mask that
+  can match them.
 - **State-changing commands:** `groovy --commit`, `prop set`, `loglevel`, `cache clear`, `auth`,
   `config setup/refresh/remove` hit real environments or delete local data — ask before running. Environments `p*` are production:
   the state-changing ones prompt for confirmation there, which fails without a TTY — add `--yes` only after
@@ -71,7 +73,8 @@ cmd/
   config.go           — configCmd root (setup of hac itself — not SAP properties)
   config_projects.go  — config list [--creds], config remove <project> [-s] (config + vault + sessions)
   prop.go             — prop subcommand root (no aliases: keeps the ask rules of the agents exact)
-  prop_get.go         — prop get <key>... via HAC Groovy console
+  prop_get.go         — prop get <key|mask with *>... via HAC Groovy console; propGetScript(), isSecret() (hidden for
+                        MCP only)
   prop_set.go         — prop set key=value... via HAC platform configstore; parseKVPairs()
   config_setup.go     — config setup wizard
   config_refresh.go   — config refresh; portalSession() (cached session or SAML login), portalRelogin();
@@ -91,11 +94,11 @@ cmd/
   cache.go            — cache clear; POST /monitoring/cache/regionCache/clear
   count.go            — count <TypeCode> [--where]; buildCountQuery(); wraps FlexSearch
   cronjobs.go         — cronjobs --cronjob|--job|--bean [--like] [-f table|csv|json] [-o file];
-                          buildCronJobsCondition(); wraps FlexSearch
-  uptime.go           — uptime [-f datetime|timestamp]; Groovy: getRuntimeMXBean().getStartTime();
+                          cronJobsQuery() (shared with MCP; a row per trigger), buildCronJobsCondition(); wraps FlexSearch
+  uptime.go           — uptime [-f datetime|timestamp]; Groovy: getRuntimeMXBean().getStartTime() and build.version;
                           formatDuration()
-  mcp.go              — hac mcp: stdio MCP server (go-sdk) for one -p/-s; tools flexsearch, groovy, prop_get,
-                        uptime, prop_set, loglevel, deployed; mcpConfirm() asks via elicitation (multi round-trip input
+  mcp.go              — hac mcp: stdio MCP server (go-sdk) for one -p/-s; tools flexsearch, groovy, cronjobs,
+                        prop_get, uptime, prop_set, loglevel, deployed; mcpConfirm() asks via elicitation (multi round-trip input
                         request) before any p* HAC call, groovy commit, prop_set, loglevel; fails closed; a wrong
                         target fails before the question. mcpInstructions(): environments, VPN from the config.
                         Sets portalLoginDisabled: no OTP without a terminal, the error says to run auth login
@@ -111,7 +114,7 @@ internal/
                         ResolveAspectCodes, ResolveHACCreds, ResolveAspects
     vault.go          — AES-256-GCM + Argon2id credentials.enc
   hac/
-    client.go         — HAC HTTP client: Login (Spring Security + CSRF; ErrNoHAC on 404), refreshCSRF, SetRoute;
+    client.go         — HAC HTTP client: Login (Spring Security + CSRF; ErrNoHAC on 404, ErrIPFilter on 403), refreshCSRF, SetRoute;
                         post()/postJSON(): every endpoint goes through them (CSRF, debug log, status and login page → error)
     flexsearch.go     — ExecuteFlexSearch, ExecuteSQL; response key = "resultList"; error text = exception.message
     groovy.go         — ExecuteScript → ScriptResult{ExecutionResult, OutputText, StacktraceText}, Err() = message + script line
@@ -120,8 +123,9 @@ internal/
     loglevel.go       — ChangeLogLevel: POST /platform/log4j/changeLevel (form-encoded)
     cache.go          — ClearRegionCache: POST /monitoring/cache/regionCache/clear
     manager.go        — Target, ResolveTargetsDirect, ResolveTargetsCCV2, DialTarget (sets the Target to the node that
-                        answered: ROUTE cookie; an explicit --node must match), ExecuteAll (error = reason per
-                        target; a target without HAC is a warning if another one worked)
+                        answered: ROUTE cookie; an explicit --node must match), ExecuteAll (all logins at once, then
+                        fn on the targets one by one; error = reason per target; one without HAC is a warning if
+                        another one worked, for reads also one closed by its IP filter)
   portal/
     client.go         — PortalClient: http.Client + cookiejar + TLS skip verify
     auth.go           — IAS OAuth2 SSO flow; goquery HTML parsing
@@ -231,16 +235,16 @@ Every HAC command also takes `-e` (`$HAC_ENVIRONMENT` or d1), `-a` (repeatable; 
 | `config remove <project>` | — | `-s` (explicit only) | Deletes config file/subscription, vault entry, sessions |
 | `config setup` | — | — | Interactive wizard; saves `LastUpdated` |
 | `config refresh` | — | — | Reuses portal session if valid |
-| `prop get <key>...` | all | — | Groovy: `configurationService.getConfiguration().getString()` |
+| `prop get <key>...` | all | — | Groovy: `configurationService.getConfiguration()`; `*` in a key = mask, up to 200 per node |
 | `prop set key=val...` | all | — | POST to `/platform/configstore` |
 | `flexsearch [query]` | backoffice | `--sql`, `-n`(200), `-f`/`-o`/`--sep`, `-l`, `--query-timeout` | stdin if no arg; one aspect only |
 | `enumcodes <TypeCode>` | backoffice | `-l`(en), `-n`(1000), `-f`/`-o`/`--sep` | Fixed FlexSearch query |
 | `count <TypeCode>` | backoffice | `--where` | `SELECT count({PK}) FROM {T} [WHERE ...]` |
-| `cronjobs` | backoffice | `-c\|-j\|-b`, `--like`, `-n`(200), `-f`/`-o`/`--sep` | One of -c/-j/-b required |
+| `cronjobs` | backoffice | `-c\|-j\|-b`, `--like`, `-n`(200), `-f`/`-o`/`--sep` | At least one of -c/-j/-b, combined with AND |
 | `groovy [script\|file\|dir]` | backoffice | `--commit`, `--all-nodes`, `-y` | stdin if no arg; one node per aspect by default |
 | `loglevel <logger>=<LEVEL>...` | all | — | Levels: TRACE DEBUG INFO WARN ERROR FATAL OFF |
 | `cache clear` | all | — | Clears region cache on all targeted nodes |
-| `uptime` | all | `-f datetime\|timestamp` | Groovy: `getRuntimeMXBean().getStartTime()` |
+| `uptime` | all | `-f datetime\|timestamp` | Groovy: `getRuntimeMXBean().getStartTime()`, `build.version` |
 | `deployed` | — | `-e`(repeatable, `all`), `-f`/`-o`/`--sep` | Portal, not HAC: commerce version, build, branch, revision |
 | `mcp` | — | — | stdio MCP server; needs `HAC_VAULT_PASSWORD_CMD`; p*, groovy commit, prop_set, loglevel confirmed via elicitation |
 | `credentials edit <project>` | — | `-s`, `-e` | Menu for subscription unless `-s`/`$HAC_SUBSCRIPTION` given; offers HAC login check |

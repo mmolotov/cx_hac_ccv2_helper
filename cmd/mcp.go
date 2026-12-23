@@ -22,8 +22,9 @@ var mcpCmd = &cobra.Command{
 	Short: "Serve HAC tools to AI agents over MCP (stdio)",
 	Long: `Runs a Model Context Protocol server on stdin/stdout for one project/subscription (-p/-s).
 
-Tools: flexsearch (FlexibleSearch or SQL, rollback), groovy (rollback unless commit), prop_get, uptime,
-prop_set, loglevel (HAC); deployed (Cloud Portal). The user confirms in the MCP client (elicitation), every time:
+Tools: flexsearch (FlexibleSearch or SQL, rollback), groovy (rollback unless commit), cronjobs, prop_get
+(values that look like secrets are hidden), uptime, prop_set, loglevel (HAC); deployed (Cloud Portal).
+The user confirms in the MCP client (elicitation), every time:
   - any call on a production (p*) environment;
   - groovy with commit=true, prop_set, loglevel.
 A client without elicitation gets an error for these instead.
@@ -62,7 +63,8 @@ func mcpInstructions() string {
 			strings.Join(slices.Sorted(maps.Keys(sub.Environments[code].Aspects)), ", "))
 	}
 	b.WriteString("This S-user has no access to any other environment. That is normal: do not try them.\n" +
-		"HAC needs the VPN: on HTTP 403 ask the user to check it, do not retry.\n" +
+		"HAC needs the VPN: if every aspect answers HTTP 403, ask the user to check it, do not retry. " +
+		"If another aspect answers, the VPN is fine and the IP filter of that one is closed.\n" +
 		"One call covers one environment: to compare environments, send a call for each of them in parallel.\n")
 	return b.String()
 }
@@ -87,8 +89,18 @@ func newMCPServer() *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},
 	}, mcpGroovy)
 	mcp.AddTool(s, &mcp.Tool{
-		Name:        "prop_get",
-		Description: "Read platform properties (key = value) on every node of the aspect(s) (default all).",
+		Name: "cronjobs",
+		Description: "Find cron jobs by CronJob code, Job code or Spring bean: status, result, last start and end, active, " +
+			"and one row per trigger with its cron expression, active and next run. A trigger without a cron expression " +
+			"runs at an interval or a time of day (the relative, day, hour, minute and second of Trigger). " +
+			"Production (p*) needs the user's confirmation.",
+		Annotations: readOnly,
+	}, mcpCronJobs)
+	mcp.AddTool(s, &mcp.Tool{
+		Name: "prop_get",
+		Description: "Read platform properties (key = value, or key = (not set)) on every node of the aspect(s) (default all). " +
+			"A * in a key is a mask, e.g. mail.* or *timeout*: up to 200 properties per node, so pass one aspect with it. " +
+			"A value that looks like a secret comes back as (hidden): the user can read it with 'hac prop get' in a terminal.",
 		Annotations: readOnly,
 	}, mcpPropGet)
 	mcp.AddTool(s, &mcp.Tool{
@@ -106,12 +118,13 @@ func newMCPServer() *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "deployed",
 		Description: "What is deployed on CCv2 environments, from the Cloud Portal (not HAC): commerce version, build, " +
-			"branch, revision, when and by whom. Needs a portal session: if there is none, the user runs 'hac auth login'.",
+			"branch, revision, when and by whom. Needs a portal session: if there is none, the user runs 'hac auth login'. " +
+			"The build alone is also in uptime, without the portal.",
 		Annotations: readOnly,
 	}, mcpDeployed)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "uptime",
-		Description: "Start time and uptime of every node of the aspect(s) (default all).",
+		Description: "Start time, uptime and build version of every node of the aspect(s) (default all).",
 		Annotations: readOnly,
 	}, mcpUptime)
 	return s
@@ -221,6 +234,23 @@ func mcpFlexsearch(_ context.Context, req *mcp.CallToolRequest, in flexsearchIn)
 	return textResult(b.String(), nil), nil, nil
 }
 
+type cronJobsIn struct {
+	mcpTarget
+	CronJob  string `json:"cronjob,omitempty" jsonschema:"CronJob code; at least one of cronjob, job and bean is required"`
+	Job      string `json:"job,omitempty" jsonschema:"Job code"`
+	Bean     string `json:"bean,omitempty" jsonschema:"Spring bean ID of the ServicelayerJob"`
+	Like     bool   `json:"like,omitempty" jsonschema:"match a part of the code, case-insensitive (default: exact)"`
+	MaxCount int    `json:"max_count,omitempty" jsonschema:"row limit, the last started first (default 50)"`
+}
+
+func mcpCronJobs(ctx context.Context, req *mcp.CallToolRequest, in cronJobsIn) (*mcp.CallToolResult, any, error) {
+	query, err := cronJobsQuery(in.CronJob, in.Job, in.Bean, in.Like)
+	if err != nil {
+		return textResult("", err), nil, nil
+	}
+	return mcpFlexsearch(ctx, req, flexsearchIn{mcpTarget: in.mcpTarget, Query: query, MaxCount: cmp.Or(in.MaxCount, 50)})
+}
+
 type groovyIn struct {
 	mcpTarget
 	Script string `json:"script" jsonschema:"Groovy script"`
@@ -247,7 +277,7 @@ func mcpGroovy(_ context.Context, req *mcp.CallToolRequest, in groovyIn) (*mcp.C
 
 type propGetIn struct {
 	mcpTarget
-	Keys []string `json:"keys" jsonschema:"property keys"`
+	Keys []string `json:"keys" jsonschema:"property keys or masks with *"`
 }
 
 func mcpPropGet(_ context.Context, req *mcp.CallToolRequest, in propGetIn) (*mcp.CallToolResult, any, error) {
@@ -256,7 +286,7 @@ func mcpPropGet(_ context.Context, req *mcp.CallToolRequest, in propGetIn) (*mcp
 		return res, nil, nil
 	}
 	out, err := runOnHACOutput(opts, func(c *hac.Client, _ hac.Target, out io.Writer) error {
-		return execPropGet(c, out, in.Keys) // a key that is not set is left out
+		return execPropGet(c, out, in.Keys, true)
 	})
 	return textResult(out, err), nil, nil
 }

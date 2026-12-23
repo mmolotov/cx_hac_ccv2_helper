@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestLoginStatus(t *testing.T) {
-	for code, want := range map[int]string{403: "check the VPN", 404: "no HAC at", 503: "no pod is ready", 500: "HTTP 500"} {
+	for code, want := range map[int]string{403: "closed by the IP filter", 404: "no HAC at", 503: "no pod is ready", 500: "HTTP 500"} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(code)
 			fmt.Fprint(w, "<html>error page</html>")
@@ -78,7 +80,7 @@ func TestExecuteAll(t *testing.T) {
 	defer srv.Close()
 	api, bo, sf := Target{Tag: "api", URL: srv.URL + "/api"}, Target{Tag: "bo", URL: srv.URL + "/bo"}, Target{Tag: "sf", URL: srv.URL + "/sf"}
 	run := func(targets ...Target) (string, string) {
-		warnings, err := ExecuteAll(targets, false, func(_ *Client, t Target) error {
+		warnings, err := ExecuteAll(targets, false, false, func(_ *Client, t Target) error {
 			if t.Tag == "sf" {
 				return errors.New("boom")
 			}
@@ -95,5 +97,34 @@ func TestExecuteAll(t *testing.T) {
 	}
 	if w, err := run(api, sf); w != "" || !strings.HasPrefix(err, "sf: boom\napi: no HAC at") {
 		t.Errorf("nothing worked: warnings %q, err %s", w, err)
+	}
+}
+
+// The logins do not wait for each other; the calls keep the order of the targets.
+func TestExecuteAllLogsInAtOnce(t *testing.T) {
+	var logins atomic.Int32
+	all := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/login") {
+			return
+		}
+		if logins.Add(1) == 3 {
+			close(all)
+		}
+		select {
+		case <-all:
+		case <-time.After(5 * time.Second):
+			t.Error("a login waits for the others")
+		}
+	}))
+	defer srv.Close()
+	var order []string
+	_, err := ExecuteAll([]Target{{Tag: "a", URL: srv.URL}, {Tag: "b", URL: srv.URL}, {Tag: "c", URL: srv.URL}}, false, true,
+		func(_ *Client, t Target) error {
+			order = append(order, t.Tag)
+			return nil
+		})
+	if err != nil || strings.Join(order, "") != "abc" {
+		t.Errorf("order %v, err %v", order, err)
 	}
 }

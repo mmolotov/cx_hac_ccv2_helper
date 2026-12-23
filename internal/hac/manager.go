@@ -3,7 +3,9 @@ package hac
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/mmolotov/cx_hac_ccv2_helper/internal/config"
 	"github.com/pterm/pterm"
@@ -71,10 +73,26 @@ func ResolveTargetsCCV2(
 	return targets
 }
 
-// DialTarget creates an authenticated HAC Client for a single Target. It puts the pod that answered into t.Tag and
+// DialTarget is dial with a progress message.
+func DialTarget(t *Target, debug bool) (*Client, error) {
+	label := fmt.Sprintf("Logging in to HAC (%s)", t.URL)
+	if t.Route != "" {
+		label += " [node: " + t.Route + "]"
+	}
+	spinner, _ := pterm.DefaultSpinner.Start(label + "...")
+	client, err := dial(t, debug)
+	if err != nil {
+		spinner.Fail("HAC login failed")
+		return nil, err
+	}
+	spinner.Success("HAC authenticated")
+	return client, nil
+}
+
+// dial creates an authenticated HAC Client for a single Target. It puts the pod that answered into t.Tag and
 // t.Route: pods get new names on every deployment, and for an unknown name the balancer picks a pod itself and
 // tells which one in the ROUTE cookie.
-func DialTarget(t *Target, debug bool) (*Client, error) {
+func dial(t *Target, debug bool) (*Client, error) {
 	client, err := NewClient(t.URL)
 	if err != nil {
 		return nil, fmt.Errorf("creating HAC client: %w", err)
@@ -83,50 +101,52 @@ func DialTarget(t *Target, debug bool) (*Client, error) {
 	if t.Route != "" {
 		client.SetRoute(t.Route)
 	}
-
-	label := fmt.Sprintf("Logging in to HAC (%s)", t.URL)
-	if t.Route != "" {
-		label += " [node: " + t.Route + "]"
-	}
-	spinner, _ := pterm.DefaultSpinner.Start(label + "...")
 	if err := client.Login(t.Login, t.Password); err != nil {
-		spinner.Fail("HAC login failed")
 		return nil, err
 	}
 	if pod := strings.TrimPrefix(client.cookie("ROUTE"), "."); pod != "" && pod != t.Route {
 		if t.Exact {
-			spinner.Fail("Another node answered")
 			return nil, fmt.Errorf("no running node %s, the balancer picked %s: nothing was executed (see 'config refresh')", t.Route, pod)
 		}
 		aspect, _, _ := strings.Cut(t.Tag, "/")
 		t.Tag, t.Route = aspect+"/"+pod, pod
 	}
-	spinner.Success("HAC authenticated")
 	return client, nil
 }
 
-// ExecuteAll dials each target and calls fn. The error names every failed target with its reason. A target
-// without HAC is only a warning if another target worked: with every aspect selected that is expected.
-func ExecuteAll(targets []Target, debug bool, fn func(*Client, Target) error) (warnings []string, err error) {
-	var failed, noHAC []error
-	for _, t := range targets {
-		if len(targets) > 1 {
-			pterm.DefaultSection.Printf("Target: %s\n", t.Tag)
-		}
-		client, err := DialTarget(&t, debug)
+// ExecuteAll logs in to all targets at once, because the logins take most of the time, then calls fn on them one by
+// one: a script that commits must not run on two nodes at a time. The error names every failed target with its
+// reason. A target without HAC or closed by its IP filter is only a warning if another target worked: with every
+// aspect selected that is expected. A write still fails on the filter: the node is there and did not get the change.
+func ExecuteAll(targets []Target, debug, writes bool, fn func(*Client, Target) error) (warnings []string, err error) {
+	dialed, clients, errs := slices.Clone(targets), make([]*Client, len(targets)), make([]error, len(targets))
+	spinner, _ := pterm.DefaultSpinner.Start(fmt.Sprintf("Logging in to HAC on %d node(s)...", len(targets)))
+	var wg sync.WaitGroup
+	for i := range dialed {
+		wg.Go(func() { clients[i], errs[i] = dial(&dialed[i], debug) })
+	}
+	wg.Wait()
+	spinner.Info("HAC login finished")
+
+	var failed, skipped []error
+	for i, t := range dialed {
+		err := errs[i]
 		if err == nil {
-			err = fn(client, t)
+			if len(targets) > 1 {
+				pterm.DefaultSection.Printf("Target: %s\n", t.Tag)
+			}
+			err = fn(clients[i], t)
 		}
-		if errors.Is(err, ErrNoHAC) {
-			noHAC = append(noHAC, fmt.Errorf("%s: %w", t.Tag, err))
+		if errors.Is(err, ErrNoHAC) || !writes && errors.Is(err, ErrIPFilter) {
+			skipped = append(skipped, fmt.Errorf("%s: %w", t.Tag, err))
 		} else if err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", t.Tag, err))
 		}
 	}
-	if len(failed)+len(noHAC) == len(targets) {
-		failed = append(failed, noHAC...)
+	if len(failed)+len(skipped) == len(targets) {
+		failed = append(failed, skipped...)
 	} else {
-		for _, e := range noHAC {
+		for _, e := range skipped {
 			warnings = append(warnings, e.Error()+", skipped")
 		}
 	}

@@ -1,6 +1,9 @@
 package cmd
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestBuildCronJobsCondition(t *testing.T) {
 	cases := []struct {
@@ -52,5 +55,15 @@ func TestBuildCronJobsCondition(t *testing.T) {
 			t.Errorf("buildCronJobsCondition(%q, %q, %v) = %q, want %q",
 				tc.field, tc.value, tc.like, got, tc.want)
 		}
+	}
+}
+
+func TestCronJobsQuery(t *testing.T) {
+	if _, err := cronJobsQuery("", "", "", true); err == nil {
+		t.Error("no filter: want an error, not every cron job")
+	}
+	got, err := cronJobsQuery("cj1", "", "bean1", false)
+	if err != nil || !strings.Contains(got, " WHERE {cj.code} = 'cj1' AND {sj.springId} = 'bean1' ORDER BY ") {
+		t.Errorf("two filters: %q, %v", got, err)
 	}
 }

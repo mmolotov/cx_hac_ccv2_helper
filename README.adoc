@@ -30,8 +30,8 @@ MIT License. See link:LICENSE[LICENSE] for details.
 * `prop get` / `prop set` — read and change SAP platform properties on every node
 * `loglevel` — change Log4j logger levels at runtime
 * `cache clear` — clear region cache across all nodes
-* `cronjobs` — query CronJob execution statistics
-* `uptime` — show node start time and uptime
+* `cronjobs` — find CronJobs: status, last run, triggers and next run
+* `uptime` — show node start time, uptime and build version
 * `mcp` — the same tools for AI agents, with your confirmation for production and for changes
 
 == Requirements
@@ -364,9 +364,11 @@ the node, e.g. `[backoffice-7d9f8c-abcde] mail.smtp.server = …`, so saved outp
 With one target (`--node`, or an aspect with one replica) the output is unprefixed; only `uptime` always names
 the node.
 
-A failed target does not stop the others: the command goes on, then names every failed node with its reason
-and exits with an error. An aspect without HAC (HTTP 404, typical for `api`) is only a warning, as long as
-another target worked.
+With several targets, `hac` logs in to all of them at once and then runs the command on them one by one. A failed
+target does not stop the others: the command goes on, then names every failed node with its reason and exits with an
+error. An aspect without HAC (HTTP 404, typical for `api`) is only a warning, as long as another target worked. The
+same goes for an aspect closed by its IP filter (HTTP 403), except for commands that change state: those report it as
+an error, because its nodes did not get the change.
 
 *Production guard.* State-changing commands — `prop set`, `loglevel`, `cache clear`, `groovy --commit` —
 ask for confirmation when the environment code starts with `p`. Pass `-y, --yes` to skip it
@@ -400,6 +402,8 @@ Output notes:
 * stdout carries only the result; prompts, spinners and warnings go to stderr / the terminal, so `>`, `|` and
   a query piped on stdin all work together with the password prompts.
 * In CSV, NULL is an empty cell (`table` shows `NULL`, `json` writes `null`).
+* In JSON, the keys keep the order of the columns. A column without a name (`COUNT` without an alias) is called
+  `col1`, `col2`... by its position.
 * When the result has exactly `-n` rows a warning says it is probably truncated: HAC does not report the total.
 
 *Flags:*
@@ -511,11 +515,15 @@ Not to be confused with `config`, which configures `hac` itself.
 [source,bash]
 ----
 ./hac prop get mail.smtp.server build.version
+./hac prop get 'mail.*' '*timeout*' -a backoffice   # masks: quote them for the shell
 ./hac prop set mail.smtp.server=localhost -e s1 -a backoffice
 ----
 
-`prop get` reads via `configurationService` in the Groovy console; `prop set` posts to the HAC
-config store (`/platform/configstore`) — a runtime change on that node.
+`prop get` reads via `configurationService` in the Groovy console and prints `key = (not set)` for a key that
+does not exist, unlike `key =` for an empty value. A `*` matches any part of a key, case-insensitive; one mask
+prints up to 200 properties per node.
+
+`prop set` posts to the HAC config store (`/platform/configstore`) — a runtime change on that node.
 
 ==== loglevel
 
@@ -546,7 +554,8 @@ Clear region cache on all targeted nodes.
 
 ==== cronjobs
 
-Show CronJob execution statistics. Requires one of `--cronjob`, `--job`, or `--bean`.
+Show the last run and the triggers of CronJobs. Requires at least one of `--cronjob`, `--job` or `--bean`; with
+several of them, all must match.
 
 [source,bash]
 ----
@@ -571,11 +580,16 @@ Show CronJob execution statistics. Requires one of `--cronjob`, `--job`, or `--b
 |`--sep` |`;` |CSV separator, one character (`'\t'` = tab)
 |===
 
-Columns returned: `job`, `cron_job`, `pk`, `status`, `result`, `start_time`, `end_time`, `duration_sec`
+Columns returned: `job`, `cron_job`, `pk`, `status`, `result`, `start_time`, `end_time`, `duration_sec`, `active`,
+`cron_expression`, `trigger_active`, `next_run`
+
+A CronJob with several triggers has a row for each of them. Without a trigger the last three columns are empty. If
+only `cron_expression` is empty, the trigger runs at an interval or a time of day instead: `next_run` shows when.
 
 ==== uptime
 
-Show start time and uptime for each targeted node.
+Show start time, uptime and `build.version` for each targeted node. On CCv2 the build version contains the commerce
+version, the build code, the commit and the branch, so it tells what runs there without a portal login.
 
 [source,bash]
 ----
@@ -588,8 +602,8 @@ Show start time and uptime for each targeted node.
 Example output:
 
 ----
-[api-6d5f7c9b8-x2x7k] started=2026-03-10T08:45:03Z  uptime=1d 2h 12m 38s
-[backoffice-8477ccd75c-jwxwn] started=2026-03-10T08:42:11Z  uptime=1d 2h 15m 30s
+[api-6d5f7c9b8-x2x7k] started=2026-03-10T08:45:03Z  uptime=1d 2h 12m 38s  build=2211.40-20260301-020203-20260310.1-1a2b3c4-develop
+[backoffice-8477ccd75c-jwxwn] started=2026-03-10T08:42:11Z  uptime=1d 2h 15m 30s  build=2211.40-20260301-020203-20260310.1-1a2b3c4-develop
 ----
 
 *Flags:*
@@ -652,8 +666,9 @@ how to store the password. If the client does not find `hac` on its `PATH`, give
 
 |`flexsearch` |FlexibleSearch or SQL query, rows as JSON |`backoffice` |on production
 |`groovy` |Script on one node of the aspect, rolled back unless `commit` is set |`backoffice` |on production, and with `commit`
-|`prop_get` |Property values on every node |all |on production
-|`uptime` |Start time and uptime of every node |all |on production
+|`cronjobs` |CronJobs by code, job or bean: status, last run, triggers, next run |`backoffice` |on production
+|`prop_get` |Property values on every node, by key or mask |all |on production
+|`uptime` |Start time, uptime and build version of every node |all |on production
 |`prop_set` |Change properties on every node, until its restart |all |always
 |`loglevel` |Change logger levels on every node, until its restart |all |always
 |`deployed` |Deployed version, build, branch and commit, from the Cloud Portal | |never
@@ -663,6 +678,10 @@ how to store the password. If the client does not find `hac` on its `PATH`, give
   A client that cannot ask (no elicitation) gets an error instead.
 * Production means an environment code that starts with `p`. Without an environment the tools use
   `$HAC_ENVIRONMENT` or `d1`.
+* `prop_get` hides values that look like secrets, judging by the key (`password`, `token`, `apiKey`...) or the value
+  (a connection string with `AccountKey=`): the agent gets `(hidden)`, `hac prop get` shows the value to you. This
+  only keeps a secret from slipping into the conversation. It is no protection: the agent can still read it with
+  `groovy`.
 * `deployed` uses the portal session of `hac auth login`. The server cannot log in itself, because the one-time
   code needs a terminal: when the session is over, the agent asks you to run `hac auth login`.
 * When a session starts, the agent is told which environments and aspects are configured, so it does not try
